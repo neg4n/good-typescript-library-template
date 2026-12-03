@@ -61,7 +61,7 @@ the hooks have to be configured locally:
 
 All code must pass:
 - TypeScript type checking
-- Biome linting and formatting
+- Ultracite linting (oxlint) and formatting (oxfmt)
 - Test coverage requirements
 - Pre-commit hooks
 

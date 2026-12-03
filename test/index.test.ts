@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { add, greet, multiply } from '../src/index'
 
-describe('greet', () => {
+describe(greet, () => {
   it('should return a greeting message', () => {
     expect(greet('World')).toBe('Hello, World!')
   })
@@ -11,7 +11,7 @@ describe('greet', () => {
   })
 })
 
-describe('add', () => {
+describe(add, () => {
   it('should add two positive numbers', () => {
     expect(add(2, 3)).toBe(5)
   })
@@ -25,7 +25,7 @@ describe('add', () => {
   })
 })
 
-describe('multiply', () => {
+describe(multiply, () => {
   it('should multiply two positive numbers', () => {
     expect(multiply(3, 4)).toBe(12)
   })
