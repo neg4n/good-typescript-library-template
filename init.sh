@@ -467,6 +467,13 @@ setup_npm_publishing() {
 # ruleset exists; later runs need the admin bypass. Asks first: it pushes.
 publish_package_metadata() {
     git diff --quiet -- package.json && return
+    # Push exactly one metadata commit on top of origin/main, never other
+    # local work: on a first run main has no ruleset yet.
+    if ! git fetch -q origin main \
+        || [[ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]]; then
+        handle_error "Pushing package.json" "check out main at origin/main (git switch main && git pull), then re-run ./init.sh"
+        return
+    fi
     if ask "Commit package.json and push it to main?" Y; then
         if git add package.json \
             && git commit -q -m "chore: initialize package metadata" \

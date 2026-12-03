@@ -75,5 +75,9 @@ gh)
         *) cat > /dev/null 2>&1 || true; exit 0 ;;
         esac
     fi ;;
-pnpm | git) exit 0 ;;
+git)
+    # History reads go to the real git, so a test can build a real repo.
+    case "${1:-}" in log | show) PATH="$BASE_PATH" exec git "$@" ;; esac
+    exit 0 ;;
+pnpm) exit 0 ;;
 esac
