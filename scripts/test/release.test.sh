@@ -1,0 +1,367 @@
+#!/usr/bin/env bash
+# Tests for scripts/release.sh. They run against fake gh, npm, pnpm and git
+# (scripts/test/fake-bin.sh) in a temporary repo, so they never reach GitHub
+# or npm. Run from the repo root:
+#
+#   bash scripts/test/release.test.sh
+#
+# Not part of CI. Run it after you change scripts/release.sh.
+
+# Expected output contains literal backticks, so single quotes are intended.
+# shellcheck disable=SC2016
+
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+SCRIPT="$ROOT/scripts/release.sh"
+FAKE_BIN="$ROOT/scripts/test/fake-bin.sh"
+PASSED=0
+FAILED=0
+REPO="acme/my-lib"
+
+# --- helpers -------------------------------------------------------------------
+
+# Fresh repo dir, fake state dir and PATH for one test.
+setup_case() {
+    CASE=$(mktemp -d)
+    export FAKE="$CASE/fake"
+    mkdir -p "$FAKE/bin" "$FAKE/npm/view" "$FAKE/npm/trust" "$FAKE/npm/collaborators" "$FAKE/gh/tags" "$FAKE/gh/releases"
+    : > "$FAKE/calls"
+    for tool in gh npm pnpm git; do ln -s "$FAKE_BIN" "$FAKE/bin/$tool"; done
+    echo "$REPO" > "$FAKE/gh-repo"
+    export PATH="$FAKE/bin:$BASE_PATH"
+    export GITHUB_REPOSITORY="$REPO" GITHUB_SHA="abc123"
+    export GITHUB_OUTPUT="$CASE/output" GITHUB_STEP_SUMMARY="$CASE/summary"
+    : > "$GITHUB_OUTPUT"; : > "$GITHUB_STEP_SUMMARY"
+    unset MODE STAGED_PACKAGES GITHUB_WORKFLOW_REF GITHUB_ACTIONS
+    mkdir -p "$CASE/repo/.github/workflows"
+    cd "$CASE/repo" || exit 1
+    cat > .github/workflows/release.yml <<'EOF'
+jobs:
+  publish:
+    environment: npm-publish
+    permissions:
+      id-token: write
+EOF
+    echo 'jobs: {}' > .github/workflows/test.yml
+    single_package "1.0.0"
+}
+
+single_package() {
+    jq -n --arg v "$1" --arg r "git+https://github.com/$REPO.git" \
+        '{name: "my-lib", version: $v, repository: {type: "git", url: $r}}' > package.json
+}
+
+run() { OUT=$("$SCRIPT" "$@" < /dev/null 2>&1); STATUS=$?; }
+
+pass() { PASSED=$((PASSED + 1)); echo "ok   $CURRENT"; }
+failcase() {
+    FAILED=$((FAILED + 1))
+    echo "FAIL $CURRENT: $1"
+    while IFS= read -r line; do echo "     | $line"; done <<< "$OUT"
+}
+
+check() { # check "<description>" <command...>
+    local what="$1"; shift
+    if ! "$@"; then failcase "$what"; return 1; fi
+}
+
+t() { CURRENT="$1"; setup_case; if "$1"; then pass; fi; cd "$ROOT" || exit 1; rm -rf "$CASE"; }
+
+called() { grep -qF -- "$1" "$FAKE/calls"; }
+not_called() { ! called "$1"; }
+
+# --- guard ---------------------------------------------------------------------
+
+test_guard_downgrades_to_none_when_tag_exists() {
+    export MODE=publish
+    echo '["0.0.0-stage","0.0.0"]' > "$FAKE/npm/view/my-lib"
+    touch "$FAKE/gh/tags/v1.0.0"
+    run guard
+    check "exit 0" test $STATUS -eq 0 &&
+    check "mode=none" grep -qx 'mode=none' "$GITHUB_OUTPUT" &&
+    check "summary names the version" grep -q 'my-lib@1.0.0` was already staged (tag exists)' "$GITHUB_STEP_SUMMARY"
+}
+
+test_guard_keeps_publish_without_tag() {
+    export MODE=publish
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    run guard
+    check "mode=publish" grep -qx 'mode=publish' "$GITHUB_OUTPUT"
+}
+
+test_guard_passes_version_mode_through() {
+    export MODE=version
+    run guard
+    check "mode=version" grep -qx 'mode=version' "$GITHUB_OUTPUT" &&
+    check "no npm call" not_called "npm view"
+}
+
+test_guard_fails_when_tag_check_errors() {
+    export MODE=publish
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    echo "gh: Bad credentials (HTTP 401)" > "$FAKE/gh/api-error"
+    run guard
+    check "exit 1" test $STATUS -eq 1 &&
+    check "no mode written" test ! -s "$GITHUB_OUTPUT"
+}
+
+# --- sync ----------------------------------------------------------------------
+
+write_changelog() {
+    printf '%s\n' "# my-lib" "" "## 1.0.0" "" "### Major Changes" "" "- Parse empty input." "" "## 0.0.0" "" "- First." > CHANGELOG.md
+}
+
+test_sync_creates_tag_and_staged_release() {
+    write_changelog
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    export STAGED_PACKAGES='[{"name":"my-lib","version":"1.0.0"}]'
+    run sync
+    check "exit 0" test $STATUS -eq 0 &&
+    check "tag points at GITHUB_SHA" grep -qx abc123 "$FAKE/gh/tags/v1.0.0" &&
+    check "release has the staged note" grep -q 'is staged on npm, not live until a maintainer approves it (`pnpm stage approve`)' "$FAKE/gh/releases/v1.0.0" &&
+    check "release has the changelog entry" grep -q 'Parse empty input.' "$FAKE/gh/releases/v1.0.0" &&
+    check "release excludes the older entry" not_grep '- First.' "$FAKE/gh/releases/v1.0.0"
+}
+
+not_grep() { ! grep -qF -- "$1" "$2"; }
+
+test_sync_removes_note_once_live() {
+    write_changelog
+    echo '["0.0.0","1.0.0"]' > "$FAKE/npm/view/my-lib"
+    touch "$FAKE/gh/tags/v1.0.0"
+    printf '%s\n' "> [!NOTE]" "> \`my-lib@1.0.0\` is staged on npm, not live until a maintainer approves it (\`pnpm stage approve\`)." \
+        "<!-- release.sh: staged, not live -->" "" "### Major Changes" "" "- Parse empty input." > "$FAKE/gh/releases/v1.0.0"
+    run sync
+    check "exit 0" test $STATUS -eq 0 &&
+    check "release edited" called "gh release edit v1.0.0" &&
+    check "note removed" not_grep 'not live' "$FAKE/gh/releases/v1.0.0" &&
+    check "changelog kept" grep -q 'Parse empty input.' "$FAKE/gh/releases/v1.0.0" &&
+    check "body starts with the changelog" test "$(head -1 "$FAKE/gh/releases/v1.0.0")" == "### Major Changes"
+}
+
+test_sync_heals_missing_tag_for_live_version() {
+    write_changelog
+    echo '["0.0.0","1.0.0"]' > "$FAKE/npm/view/my-lib"
+    run sync
+    check "exit 0" test $STATUS -eq 0 &&
+    check "tag created" test -f "$FAKE/gh/tags/v1.0.0" &&
+    check "release created without the note" not_grep 'not live' "$FAKE/gh/releases/v1.0.0" &&
+    check "release has the changelog" grep -q 'Parse empty input.' "$FAKE/gh/releases/v1.0.0"
+}
+
+test_sync_skips_version_neither_live_nor_staged_now() {
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    run sync
+    check "exit 0" test $STATUS -eq 0 &&
+    check "no tag" not_called "git/refs" &&
+    check "no release" not_called "gh release create"
+}
+
+test_sync_leaves_rejected_version_without_release() {
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    touch "$FAKE/gh/tags/v1.0.0"
+    run sync
+    check "exit 0" test $STATUS -eq 0 &&
+    check "no release recreated" not_called "gh release create"
+}
+
+test_sync_without_changelog_uses_generic_body() {
+    single_package "0.0.0"
+    echo '["0.0.0-stage"]' > "$FAKE/npm/view/my-lib"
+    export STAGED_PACKAGES='[{"name":"my-lib","version":"0.0.0"}]'
+    run sync
+    check "exit 0" test $STATUS -eq 0 &&
+    check "generic body" grep -q 'This version has no CHANGELOG.md entry.' "$FAKE/gh/releases/v0.0.0"
+}
+
+test_sync_uses_workspace_tags() {
+    make_workspace
+    echo '["1.0.0"]' > "$FAKE/npm/view/@acme%2Fa"
+    echo '["2.0.0"]' > "$FAKE/npm/view/c"
+    echo '[]' > "$FAKE/npm/view/d"
+    run sync
+    check "exit 0" test $STATUS -eq 0 &&
+    check "scoped tag" test -f "$FAKE/gh/tags/@acme%2Fa@1.0.0" &&
+    check "plain tag" test -f "$FAKE/gh/tags/c@2.0.0"
+}
+
+# --- preflight -----------------------------------------------------------------
+
+test_preflight_passes() {
+    export GITHUB_WORKFLOW_REF="$REPO/.github/workflows/release.yml@refs/heads/main"
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    run preflight
+    check "exit 0" test $STATUS -eq 0
+}
+
+test_preflight_fails_on_repository_url_mismatch() {
+    export GITHUB_WORKFLOW_REF="$REPO/.github/workflows/release.yml@refs/heads/main"
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    jq '.repository.url = "git+https://github.com/someone/else.git"' package.json > p && mv p package.json
+    run preflight
+    check "exit 1" test $STATUS -eq 1 &&
+    check "names the field" grep -q "repository.url is 'git+https://github.com/someone/else.git'" <<< "$OUT" &&
+    check "says run ./init.sh" grep -q 'Run ./init.sh' <<< "$OUT"
+}
+
+test_preflight_fails_on_wrong_workflow_ref() {
+    export GITHUB_WORKFLOW_REF="$REPO/.github/workflows/release.yml@refs/heads/feature"
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    run preflight
+    check "exit 1" test $STATUS -eq 1 &&
+    check "names the trusted ref" grep -q "npm trusts only $REPO/.github/workflows/release.yml@refs/heads/main" <<< "$OUT"
+}
+
+test_preflight_fails_when_package_missing() {
+    export GITHUB_WORKFLOW_REF="$REPO/.github/workflows/release.yml@refs/heads/main"
+    run preflight
+    check "exit 1" test $STATUS -eq 1 &&
+    check "says not on npm" grep -q 'my-lib is not on npm' <<< "$OUT"
+}
+
+# --- setup ---------------------------------------------------------------------
+
+logged_in() { echo alice > "$FAKE/npm-whoami"; }
+
+test_setup_treats_only_e404_as_absent() {
+    logged_in
+    printf '%s\n' "npm error code ETIMEDOUT" "npm error network request failed" > "$FAKE/npm/view/my-lib.err"
+    run setup --yes
+    check "exit 1" test $STATUS -eq 1 &&
+    check "explains" grep -q 'Could not check my-lib on npm (not a 404)' <<< "$OUT" &&
+    check "no stub staged" not_called "npm stage publish" &&
+    check "no trust created" not_called "npm trust github"
+}
+
+test_setup_bootstraps_absent_package_on_e404() {
+    logged_in
+    echo '[{"id":"11111111-1111-4111-8111-111111111111","packageName":"my-lib","version":"0.0.0-bootstrap.0"}]' > "$FAKE/npm/stage-list"
+    run setup --yes
+    check "exit 0" test $STATUS -eq 0 &&
+    check "stub staged under a dist-tag" called "npm stage publish --tag bootstrap --access public" &&
+    check "stub is the bootstrap version" grep -q '"0.0.0-bootstrap.0"' "$FAKE/staged-package.json" &&
+    check "stub rejected" called "npm stage reject 11111111-1111-4111-8111-111111111111" &&
+    check "stage-only trust" called "npm trust github my-lib --repo $REPO --file release.yml --env npm-publish --allow-stage-publish --yes" &&
+    check "never allow-publish" not_called "--allow-publish " &&
+    check "2FA required" called "npm access set mfa=publish my-lib" &&
+    check "environment limited to main" called "deployment-branch-policies -f name=main -f type=branch"
+}
+
+test_setup_prompt_without_tty_fails_loudly() {
+    logged_in
+    run setup
+    check "exit 1" test $STATUS -eq 1 &&
+    check "explains" grep -q 'stdin is not a terminal' <<< "$OUT" &&
+    check "no stub staged" not_called "npm stage publish"
+}
+
+test_setup_refuses_trust_config_with_create_package() {
+    logged_in
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    echo '{"alice":"read-write"}' > "$FAKE/npm/collaborators/my-lib"
+    echo '{"id":"cfg1","type":"github","file":"release.yml","repository":"acme/my-lib","environment":"npm-publish","permissions":["createPackage","createStagedPackage"]}' > "$FAKE/npm/trust/my-lib"
+    run setup --yes
+    check "exit 1" test $STATUS -eq 1 &&
+    check "explains" grep -q "also allows direct 'npm publish'" <<< "$OUT" &&
+    check "prints the revoke command" grep -q 'npm trust revoke my-lib --id cfg1' <<< "$OUT" &&
+    check "no new trust" not_called "npm trust github"
+}
+
+test_setup_keeps_matching_stage_only_config() {
+    logged_in
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    echo '{"alice":"read-write"}' > "$FAKE/npm/collaborators/my-lib"
+    echo 'main' > "$FAKE/gh/branch-policies"
+    echo '{"id":"cfg1","type":"github","file":"release.yml","repository":"Acme/My-Lib","environment":"npm-publish","permissions":["createStagedPackage"]}' > "$FAKE/npm/trust/my-lib"
+    run setup
+    check "exit 0" test $STATUS -eq 0 &&
+    check "no new trust" not_called "npm trust github" &&
+    check "no stub" not_called "npm stage publish" &&
+    check "no second branch policy" not_called "-f name=main"
+}
+
+test_setup_refuses_foreign_package() {
+    logged_in
+    echo '["3.0.0"]' > "$FAKE/npm/view/my-lib"
+    echo '{"mallory":"read-write"}' > "$FAKE/npm/collaborators/my-lib"
+    run setup --yes
+    check "exit 1" test $STATUS -eq 1 &&
+    check "explains" grep -q 'belongs to someone else' <<< "$OUT"
+}
+
+test_setup_rejects_wrong_repository_url() {
+    logged_in
+    jq 'del(.repository)' package.json > p && mv p package.json
+    run setup --yes
+    check "exit 1" test $STATUS -eq 1 &&
+    check "says run ./init.sh" grep -q 'Run ./init.sh first' <<< "$OUT"
+}
+
+# --- package enumeration ---------------------------------------------------------
+
+make_workspace() {
+    jq -n '{name: "root", private: true, version: "0.0.0"}' > package.json
+    cat > pnpm-workspace.yaml <<'EOF'
+# comment
+packages:
+  - 'packages/*'
+  - "tools/**"   # nested
+  - '!packages/skip'
+onlyBuiltDependencies:
+  - esbuild
+EOF
+    local r="git+https://github.com/$REPO.git"
+    mkdir -p packages/a packages/b packages/skip packages/no-manifest tools/x/c tools/x/node_modules/dep apps/d
+    jq -n --arg r "$r" '{name: "@acme/a", version: "1.0.0", repository: {url: $r}}' > packages/a/package.json
+    jq -n '{name: "b", version: "1.0.0", private: true}' > packages/b/package.json
+    jq -n '{name: "skip", version: "1.0.0"}' > packages/skip/package.json
+    jq -n --arg r "$r" '{name: "c", version: "2.0.0", repository: {url: $r}}' > tools/x/c/package.json
+    jq -n '{name: "dep", version: "9.9.9"}' > tools/x/node_modules/dep/package.json
+    jq -n '{name: "d", version: "1.0.0"}' > apps/d/package.json
+}
+
+test_packages_single_package() {
+    run packages
+    check "root package" test "$OUT" == $'.\tmy-lib\t1.0.0' &&
+    check "no pnpm" not_called "pnpm"
+}
+
+test_packages_single_private_package() {
+    jq '.private = true' package.json > p && mv p package.json
+    run packages
+    check "nothing" test -z "$OUT"
+}
+
+test_packages_workspace_before_install() {
+    make_workspace
+    run packages
+    check "workspace packages" test "$OUT" == $'packages/a\t@acme/a\t1.0.0\ntools/x/c\tc\t2.0.0' &&
+    check "no pnpm" not_called "pnpm" &&
+    check "no node_modules exists" test ! -d node_modules
+}
+
+test_workflow_derivation() {
+    run workflow
+    check "file and environment" test "$OUT" == $'release.yml\tnpm-publish'
+}
+
+test_workflow_derivation_rejects_two_token_workflows() {
+    cp .github/workflows/release.yml .github/workflows/other.yml
+    run workflow
+    check "exit 1" test $STATUS -eq 1 &&
+    check "explains" grep -q "Expected exactly one workflow with 'id-token: write'" <<< "$OUT"
+}
+
+# --- run -------------------------------------------------------------------------
+
+BASE_PATH="$PATH"
+command -v jq > /dev/null || { echo "jq is required"; exit 1; }
+
+for test_name in $(declare -F | awk '{print $3}' | grep '^test_'); do
+    t "$test_name"
+done
+
+echo
+echo "$PASSED passed, $FAILED failed"
+[[ $FAILED -eq 0 ]]
