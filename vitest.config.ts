@@ -8,7 +8,7 @@ export default defineConfig({
     exclude: ['node_modules', 'dist'],
     typecheck: {
       enabled: true,
-      tsconfig: './tsconfig.json',
+      tsconfig: './tsconfig.test.json',
     },
     coverage: {
       reporter: ['text', 'html', 'lcov', 'json-summary', 'json'],
