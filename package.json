@@ -1,6 +1,6 @@
 {
   "name": "good-typescript-library-template",
-  "version": "0.0.1",
+  "version": "0.0.0",
   "description": "A neg4n's template for creating TypeScript libraries",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -33,7 +33,7 @@
     "lint:fix": "biome check --write .",
     "prepare": "husky",
     "prepublishOnly": "pnpm build",
-    "release": "semantic-release"
+    "changeset": "changeset"
   },
   "lint-staged": {
     "*.{js,ts,json}": "biome check --write --no-errors-on-unmatched"
@@ -49,26 +49,20 @@
     "url": "https://github.com/neg4n"
   },
   "license": "MIT",
-  "packageManager": "pnpm@10.34.9",
+  "packageManager": "pnpm@11.28.13",
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
     "@biomejs/biome": "2.0.4",
+    "@changesets/cli": "3.1.0",
     "@rollup/plugin-commonjs": "^28.0.9",
     "@rollup/plugin-node-resolve": "^16.0.3",
     "@rollup/plugin-terser": "^1.0.2",
     "@rollup/plugin-typescript": "^12.3.1",
-    "@semantic-release/changelog": "6.0.3",
-    "@semantic-release/commit-analyzer": "13.0.1",
-    "@semantic-release/git": "10.0.1",
-    "@semantic-release/github": "11.0.3",
-    "@semantic-release/npm": "12.0.1",
-    "@semantic-release/release-notes-generator": "14.0.3",
     "@vitest/coverage-v8": "4.1.12",
     "husky": "9.1.7",
     "lint-staged": "16.1.2",
-    "rollup": "^4.69.3",
+    "rollup": "^4.69.2",
     "rollup-plugin-dts": "^6.5.1",
-    "semantic-release": "24.2.5",
     "tslib": "^2.9.1",
     "type-fest": "^4.41.0",
     "typescript": "^5.9.3",
