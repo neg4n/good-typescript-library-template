@@ -1,63 +1,269 @@
 name: "Release"
+
+# Changesets release-PR flow with staged npm publishing.
+#
+#   push to main -> select -+- version -> version  (opens or updates the "Version Packages" PR)
+#                           +- publish -> pack -> publish (stages on npm through OIDC) -+
+#                           +- none ----------------------------------------------------+-> github
+#
+# No job pushes to main, so there is no branch-protection bypass token. Only
+# `publish` can mint an npm OIDC token. It runs no project code (no build, no
+# tests, no lifecycle scripts), and npm lets it stage only: a version goes
+# live only after a maintainer approves it with 2FA (`pnpm stage approve`).
+# `github` creates tags and GitHub releases from npm and GitHub state, so a
+# failed or skipped run is repaired by the next one.
+#
+# scripts/release.sh derives the npm trusted-publisher config from this file:
+# the file name (the only workflow with `id-token: write`) and the
+# `environment:` of the publish job. Rename either, then re-run ./init.sh.
+
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+  # Retry button, and what init.sh uses to run the first release right after
+  # it configures npm. The npm-publish environment admits only refs/heads/main.
+  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  release:
+  select:
+    # The template repository itself never releases.
+    if: ${{ !github.event.repository.is_template }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
-      contents: write
-      issues: write
-      pull-requests: write
-
+      contents: read
+    outputs:
+      mode: ${{ steps.guard.outputs.mode }}
+      publish-plan-artifact-id: ${{ steps.mode.outputs.publish-plan-artifact-id }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          fetch-depth: 0
 
       - name: Install pnpm with version specified in 'packageManager'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
-
-      # No dependency cache here: this job holds publish credentials, so it must
-      # not restore a cache that another workflow run could have written.
+      # No dependency cache anywhere in this workflow: its output becomes the
+      # published tarball, so it must not restore a cache another run wrote.
       - name: Install Node.js 24
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
 
-      - name: Enable Corepack
-        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      # version: changesets are pending. publish: a package.json version is not
+      # live on npm (this includes a staged version that nobody approved yet).
+      # none: nothing to do.
+      - name: Select mode
+        id: mode
+        uses: changesets/action/select-mode@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+
+      # A version whose tag exists was staged once. Staging it again would put
+      # the current main under an old version number, for example after a
+      # maintainer rejected it. Skip it; a new release needs a new changeset.
+      - name: Skip versions that were already staged
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ steps.mode.outputs.mode }}
+        run: scripts/release.sh guard
+
+  version:
+    needs: select
+    if: ${{ needs.select.outputs.mode == 'version' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the changeset-release/main branch (never main)
+      pull-requests: write # open or update the Version Packages PR
+      actions: write # dispatch CI on that branch (see below)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the changelog generator reads the commit that added each changeset
+
+      - name: Install pnpm with version specified in 'packageManager'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Install Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
 
       - name: Install dependencies
-        run: corepack pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      # Runs `changeset version` on changeset-release/main and pushes it
+      # through the GitHub API (signed commit by github-actions[bot]).
+      - name: Create or update the Version Packages PR
+        uses: changesets/action/version@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+
+      # Pushes and PRs made with GITHUB_TOKEN do not start `pull_request` runs.
+      # workflow_dispatch is the documented exception, so CI runs on the PR's
+      # head commit and its checks show on the PR without a PAT or GitHub App.
+      - name: Run CI on the Version Packages PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run test-coverage.yml --repo "$GITHUB_REPOSITORY" --ref changeset-release/main
+
+  pack:
+    needs: select
+    if: ${{ needs.select.outputs.mode == 'publish' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      pack-dir-artifact-id: ${{ steps.pack.outputs.pack-dir-artifact-id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm with version specified in 'packageManager'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Install Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      # Fails with the fix (usually "run ./init.sh") when npm would reject the
+      # OIDC exchange in `publish`.
+      - name: Check the npm trusted-publisher prerequisites
+        run: scripts/release.sh preflight
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
       - name: Run type check
-        run: corepack pnpm typecheck
+        run: pnpm typecheck
 
       - name: Run linter
-        run: corepack pnpm lint
+        run: pnpm lint
 
       - name: Run tests
-        run: corepack pnpm test
+        run: pnpm test
 
       - name: Build package
-        run: corepack pnpm build
+        run: pnpm build
 
-      - name: Release
+      # Packs exactly the releases in the plan that `select` computed and
+      # uploads the tarballs as an artifact. This job has no id-token, so build
+      # tooling never sees a credential that npm accepts.
+      - name: Pack tarballs
+        id: pack
+        uses: changesets/action/pack@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          publish-plan-artifact-id: ${{ needs.select.outputs.publish-plan-artifact-id }}
+
+  publish:
+    needs: [select, pack]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The npm trusted publisher names this environment, and the environment
+    # admits only refs/heads/main. scripts/release.sh setup configures both.
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write # npm OIDC exchange; the trust config allows staging only
+    outputs:
+      published-packages: ${{ steps.publish.outputs.published-packages }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm with version specified in 'packageManager'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Install Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      # Only @changesets/cli is needed here. --ignore-scripts: no code from the
+      # dependency tree or the project runs while an OIDC token can be minted.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      # With `stagedPublishing: true`, `changeset publish --from-pack-dir` runs
+      # `pnpm stage publish <tarball>`. pnpm exchanges the GitHub OIDC token
+      # itself and attaches provenance. Tags and releases come from `github`.
+      - name: Stage on npm
+        id: publish
+        uses: changesets/action/publish@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          pack-dir-artifact-id: ${{ needs.pack.outputs.pack-dir-artifact-id }}
+          push-git-tags: false
+          create-github-releases: false
+
+      - name: Tell the maintainer what to approve
+        if: ${{ steps.publish.outputs.published == 'true' }}
         env:
-          COREPACK_ENABLE_AUTO_PIN: 0
-          COREPACK_ENABLE_STRICT: 0
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Used only by semantic-release for the release commit and tag push,
-          # which must bypass branch protection. Earlier steps never see it.
-          GIT_CREDENTIALS: x-access-token:${{ secrets.ACTIONS_BRANCH_PROTECTION_BYPASS }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: corepack pnpm release
+          PACKAGES: ${{ steps.publish.outputs.published-packages }}
+        run: |
+          {
+            echo "## Staged on npm, waiting for approval"
+            echo
+            echo "$PACKAGES" | jq -r '.[] | "- `\(.name)@\(.version)`"'
+            echo
+            echo "Nothing is live yet. Approve with 2FA from a clone of this repo:"
+            echo
+            echo '```sh'
+            echo 'pnpm stage list'
+            echo 'pnpm stage approve        # pick interactively, one OTP for the batch'
+            echo '```'
+            echo
+            echo "To drop a version: \`pnpm stage reject <stage-id>\`, then merge a fix with a new changeset."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Explain a staging failure
+        if: ${{ failure() }}
+        run: |
+          {
+            echo "## Staging failed"
+            echo
+            echo "An OIDC, 401, 403 or 404 error means npm does not trust this workflow for the package:"
+            echo "a renamed repository, workflow or environment, or a trust config that expired (npm drops"
+            echo "a new config that is not used within 2 days). Run \`./init.sh\` locally, then re-run this workflow."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  github:
+    needs: [select, publish]
+    # Also runs when nothing was staged (mode none) or staging failed, so a
+    # missing tag or release is created on the next push to main.
+    if: ${{ always() && needs.select.result == 'success' && needs.select.outputs.mode != 'version' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # git tags and GitHub releases (the main ruleset does not cover tags)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Create missing tags and GitHub releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGED_PACKAGES: ${{ needs.publish.outputs.published-packages }}
+        run: scripts/release.sh sync
