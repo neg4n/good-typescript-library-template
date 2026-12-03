@@ -31,7 +31,7 @@ And believe me. **It is good.**
 ## Tech Stack
 
 - **TypeScript** - Strict configuration for type safety
-- **Rollup** - Builds both CommonJS and ESM formats
+- **Rolldown** - Builds both CommonJS and ESM formats, minifies with oxc and bundles the `.d.ts`
 - **Ultracite** - oxlint and oxfmt presets for fast linting and formatting
 - **Vitest** - Testing with coverage reports
 - **Husky** - Pre-commit hooks for code quality
