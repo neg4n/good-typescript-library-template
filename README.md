@@ -17,7 +17,7 @@ And believe me. **It is good.**
 - 🔐 **Always up-to-date deps** - [Renovate](https://github.com/renovatebot/renovate) bot for CVE-aware automatic dependency updates
 - ✅ **Build Validation** - Uses `@arethetypeswrong/cli` to check package exports
 - 🧪 **Automated Testing** - Vitest with coverage reporting
-- 🎨 **Code Quality** - Biome linting and formatting with pre-commit hooks
+- 🎨 **Code Quality** - Ultracite (oxlint + oxfmt) linting and formatting with pre-commit hooks
 - 🚀 **Reviewed, staged releases** - [Changesets](https://changesets.dev) "Version Packages" PRs, staged on npm through trusted publishing (OIDC) and approved with 2FA. No npm token anywhere
 - ⚙️ **CI/CD Pipeline** - GitHub Actions for testing and publishing
 - 🔧 **One-Click Setup** - Automated repository configuration with `init.sh` script
@@ -32,7 +32,7 @@ And believe me. **It is good.**
 
 - **TypeScript** - Strict configuration for type safety
 - **Rollup** - Builds both CommonJS and ESM formats
-- **Biome** - Fast linting and formatting
+- **Ultracite** - oxlint and oxfmt presets for fast linting and formatting
 - **Vitest** - Testing with coverage reports
 - **Husky** - Pre-commit hooks for code quality
 - **Changesets** - Versioning, changelogs and the release PR
