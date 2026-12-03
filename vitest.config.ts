@@ -17,7 +17,7 @@ export default defineConfig({
         'dist/',
         'test/',
         '**/*.d.ts',
-        'rollup.config.js',
+        'rolldown.config.ts',
         'vitest.config.ts',
       ],
     },
