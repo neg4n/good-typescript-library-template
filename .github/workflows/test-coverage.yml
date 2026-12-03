@@ -3,6 +3,11 @@ on:
   pull_request:
   push:
     branches: [main]
+  # release.yml dispatches this on changeset-release/main: GitHub does not
+  # start `pull_request` runs for the Version Packages PR, because
+  # GITHUB_TOKEN opened it. Without a PR, the coverage report goes to the
+  # step summary only.
+  workflow_dispatch:
 
 permissions: {}
 
