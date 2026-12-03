@@ -2,7 +2,7 @@
 
 ## Development Workflow
 
-1. Run `pnpm install` to install dependencies and set up Git hooks via Husky
+1. Enable pnpm with `corepack enable` (the version is pinned in `package.json`), then run `pnpm install` to install dependencies and set up Git hooks via Husky. The pre-commit hook runs `pnpm exec`, so npm alone is not enough
 2. Create a feature branch from `main`
 3. Make your changes with conventional commits
 4. Push and create a Pull Request
@@ -24,7 +24,7 @@ Use conventional commits for automatic versioning:
 This project relies on Husky for Git hooks. Husky is installed as a dev dependency, so
 the hooks have to be configured locally:
 
-- `pnpm install` (or `npm install`) runs the `prepare` lifecycle script, which invokes
+- `pnpm install` runs the `prepare` lifecycle script, which invokes
   Husky and writes the hooks into `.git/hooks`.
 - The `prepare` script also runs automatically before `pnpm publish`, `pnpm pack`, and
   when installing the project from a Git URL. This ensures the hooks are present for
