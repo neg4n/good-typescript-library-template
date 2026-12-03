@@ -93,7 +93,10 @@ gh secret set NPM_TOKEN --body "your-npm-token-here"
 
 **ACTIONS_BRANCH_PROTECTION_BYPASS** (for automated releases):
 ```bash
-# Create Personal Access Token with 'repo' permissions
+# Create a fine-grained Personal Access Token scoped to this repository only,
+# with Repository permissions → Contents: Read and write (nothing else).
+# The token owner must be a repository admin so the ruleset bypass applies.
+# The release workflow passes it only to the semantic-release step.
 # Visit: https://github.com/settings/personal-access-tokens/new
 
 # Set the PAT as repository secret

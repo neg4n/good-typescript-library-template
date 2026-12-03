@@ -11,43 +11,30 @@ jobs:
   release:
     runs-on: ubuntu-latest
     permissions:
-      contents: write 
+      contents: write
       issues: write
       pull-requests: write
-      id-token: write
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          token: ${{ secrets.ACTIONS_BRANCH_PROTECTION_BYPASS }}
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Install pnpm with version specified in 'packageManager'
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
 
-      - name: Install Node.js 20
-        uses: actions/setup-node@v4
+      # No dependency cache here: this job holds publish credentials, so it must
+      # not restore a cache that another workflow run could have written.
+      - name: Install Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
-          cache: "pnpm"
+          node-version: 24
 
       - name: Enable Corepack
         run: corepack enable
-
-      - name: Get pnpm store directory
-        shell: bash
-        run: |
-          echo "STORE_PATH=$(corepack pnpm store path --silent)" >> $GITHUB_ENV
-
-      - uses: actions/cache@v4
-        name: Setup pnpm cache
-        with:
-          path: ${{ env.STORE_PATH }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-store-
 
       - name: Install dependencies
         run: corepack pnpm install --frozen-lockfile
@@ -69,5 +56,8 @@ jobs:
           COREPACK_ENABLE_AUTO_PIN: 0
           COREPACK_ENABLE_STRICT: 0
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Used only by semantic-release for the release commit and tag push,
+          # which must bypass branch protection. Earlier steps never see it.
+          GIT_CREDENTIALS: x-access-token:${{ secrets.ACTIONS_BRANCH_PROTECTION_BYPASS }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: corepack pnpm release
