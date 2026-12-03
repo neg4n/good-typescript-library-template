@@ -15,7 +15,6 @@ And believe me. **It is good.**
 - 📦 **Dual Package Support** - Outputs CommonJS and ESM builds
 - 🛡️ **Type Safety** - Extremely strict TypeScript configuration
 - 🔐 **Always up-to-date deps** - [Renovate](https://github.com/renovatebot/renovate) bot for CVE-aware automatic dependency updates
-- ✅ **Build Validation** - Uses `@arethetypeswrong/cli` to check package exports
 - 🧪 **Automated Testing** - Vitest with coverage reporting
 - 🎨 **Code Quality** - Ultracite (oxlint + oxfmt) linting and formatting with pre-commit hooks
 - 🚀 **Reviewed, staged releases** - [Changesets](https://changesets.dev) "Version Packages" PRs, staged on npm through trusted publishing (OIDC) and approved with 2FA. No npm token anywhere
@@ -124,7 +123,6 @@ None. npm authenticates the release workflow through OIDC, and no CI job pushes 
 |---------|-------------|
 | `pnpm dev` | Watch mode build |
 | `pnpm build` | Production build |
-| `pnpm build:check` | Build + package validation |
 | `pnpm test` | Run tests |
 | `pnpm test:watch` | Watch mode testing |
 | `pnpm test:coverage` | Generate coverage report |
