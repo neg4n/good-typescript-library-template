@@ -140,14 +140,49 @@ test_sync_removes_note_once_live() {
     check "body starts with the changelog" test "$(head -1 "$FAKE/gh/releases/v1.0.0")" == "### Major Changes"
 }
 
+# Real history: 0.0.0, the bump to 1.0.0, then a later commit at 1.0.0.
+commit_versions() {
+    local g=(env PATH="$BASE_PATH" git -c user.name=t -c user.email=t@t -c commit.gpgsign=false)
+    "${g[@]}" init -q .
+    single_package "0.0.0"; "${g[@]}" add package.json; "${g[@]}" commit -qm v0
+    single_package "1.0.0"; "${g[@]}" add package.json; "${g[@]}" commit -qm v1
+    BUMP=$("${g[@]}" rev-parse HEAD)
+    jq '.description = "later"' package.json > p.tmp && mv p.tmp package.json
+    "${g[@]}" add package.json; "${g[@]}" commit -qm later
+}
+
 test_sync_heals_missing_tag_for_live_version() {
     write_changelog
+    commit_versions
     echo '["0.0.0","1.0.0"]' > "$FAKE/npm/view/my-lib"
     run sync
     check "exit 0" test $STATUS -eq 0 &&
-    check "tag created" test -f "$FAKE/gh/tags/v1.0.0" &&
+    check "tag points at the version bump, not GITHUB_SHA" grep -qx "$BUMP" "$FAKE/gh/tags/v1.0.0" &&
     check "release created without the note" not_grep 'not live' "$FAKE/gh/releases/v1.0.0" &&
     check "release has the changelog" grep -q 'Parse empty input.' "$FAKE/gh/releases/v1.0.0"
+}
+
+test_sync_heal_without_history_fails_without_tagging() {
+    write_changelog
+    echo '["0.0.0","1.0.0"]' > "$FAKE/npm/view/my-lib"
+    run sync
+    check "exit 1" test $STATUS -eq 1 &&
+    check "explains" grep -q 'could not find the commit that set my-lib to 1.0.0' <<< "$OUT" &&
+    check "no tag" not_called "git/refs"
+}
+
+test_setup_removes_extra_deployment_policies() {
+    logged_in
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    echo '{"alice":"read-write"}' > "$FAKE/npm/collaborators/my-lib"
+    printf '1\tmain\tbranch\n2\tdev\tbranch\n3\tv*\ttag\n' > "$FAKE/gh/branch-policies"
+    echo '{"id":"cfg1","type":"github","file":"release.yml","repository":"acme/my-lib","environment":"npm-publish","permissions":["createStagedPackage"]}' > "$FAKE/npm/trust/my-lib"
+    run setup
+    check "exit 0" test $STATUS -eq 0 &&
+    check "dev removed" called "-X DELETE repos/$REPO/environments/npm-publish/deployment-branch-policies/2" &&
+    check "tag policy removed" called "-X DELETE repos/$REPO/environments/npm-publish/deployment-branch-policies/3" &&
+    check "main kept" not_called "deployment-branch-policies/1" &&
+    check "no second main" not_called "-f name=main"
 }
 
 test_sync_skips_version_neither_live_nor_staged_now() {
@@ -180,6 +215,7 @@ test_sync_uses_workspace_tags() {
     echo '["1.0.0"]' > "$FAKE/npm/view/@acme%2Fa"
     echo '["2.0.0"]' > "$FAKE/npm/view/c"
     echo '[]' > "$FAKE/npm/view/d"
+    export STAGED_PACKAGES='[{"name":"@acme/a","version":"1.0.0"},{"name":"c","version":"2.0.0"}]'
     run sync
     check "exit 0" test $STATUS -eq 0 &&
     check "scoped tag" test -f "$FAKE/gh/tags/@acme%2Fa@1.0.0" &&
@@ -272,7 +308,7 @@ test_setup_keeps_matching_stage_only_config() {
     logged_in
     echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
     echo '{"alice":"read-write"}' > "$FAKE/npm/collaborators/my-lib"
-    echo 'main' > "$FAKE/gh/branch-policies"
+    printf '1\tmain\tbranch\n' > "$FAKE/gh/branch-policies"
     echo '{"id":"cfg1","type":"github","file":"release.yml","repository":"Acme/My-Lib","environment":"npm-publish","permissions":["createStagedPackage"]}' > "$FAKE/npm/trust/my-lib"
     run setup
     check "exit 0" test $STATUS -eq 0 &&
@@ -355,7 +391,7 @@ test_workflow_derivation_rejects_two_token_workflows() {
 
 # --- run -------------------------------------------------------------------------
 
-BASE_PATH="$PATH"
+export BASE_PATH="$PATH"
 command -v jq > /dev/null || { echo "jq is required"; exit 1; }
 
 for test_name in $(declare -F | awk '{print $3}' | grep '^test_'); do

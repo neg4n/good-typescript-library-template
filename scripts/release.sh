@@ -215,6 +215,21 @@ tag_exists() {
     return 2
 }
 
+# Prints the newest commit whose <dir>/package.json has version $2 while its
+# parent's does not: the Version Packages merge that the version was staged
+# from. Needs full history (fetch-depth: 0).
+release_commit() {
+    local file="$1/package.json" version="$2" c v pv
+    while IFS= read -r c; do
+        v=$(git show "${c}:${file}" 2> /dev/null | jq -r '.version // empty' 2> /dev/null)
+        [[ "$v" == "$version" ]] || continue
+        pv=$(git show "${c}^:${file}" 2> /dev/null | jq -r '.version // empty' 2> /dev/null)
+        [[ "$pv" == "$version" ]] && continue
+        echo "$c"; return 0
+    done < <(git log --format=%H -- "$file" 2> /dev/null)
+    return 1
+}
+
 # Body of the "## <version>" section of a changesets CHANGELOG.md, empty if none.
 changelog_section() {
     [[ -f "$1" ]] || return 0
@@ -319,7 +334,7 @@ cmd_preflight() {
 # ==============================================================================
 cmd_sync() {
     local staged="${STAGED_PACKAGES:-}" dir name version tag versions rc live staged_now
-    local body notes file failures=0
+    local body notes file sha failures=0
     [[ -n "$staged" ]] || staged='[]'
     file=$(mktemp)
 
@@ -344,8 +359,16 @@ cmd_sync() {
                 note "${tag}: not staged in this run and not live on npm, no tag"
                 continue
             fi
+            # Staged in this run: the tarball was packed from GITHUB_SHA.
+            # Healing a live version from a later run: tag the commit that set
+            # this version, not the later run's commit.
+            sha="$GITHUB_SHA"
+            if ! $staged_now && ! sha=$(release_commit "$dir" "$version"); then
+                fail "${tag}: could not find the commit that set ${name} to ${version}. Create the tag by hand."
+                failures=$((failures + 1)); continue
+            fi
             if gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-                    -f ref="refs/tags/${tag}" -f sha="${GITHUB_SHA}" > /dev/null; then
+                    -f ref="refs/tags/${tag}" -f sha="${sha}" > /dev/null; then
                 ok "Created tag ${tag}"
             else
                 fail "Could not create tag ${tag}"; failures=$((failures + 1)); continue
@@ -426,7 +449,22 @@ ensure_environment() {
         fail "Could not configure GitHub environment ${WORKFLOW_ENV}"
         return 1
     fi
-    if ! gh api "${path}/deployment-branch-policies" --jq '.branch_policies[].name' 2> /dev/null | grep -qx main; then
+    # Reconcile the policy list to exactly the branch main: any other branch
+    # or tag could dispatch an edited release.yml and pass the npm check.
+    local policies id name type has_main=false
+    if ! policies=$(gh api "${path}/deployment-branch-policies" \
+            --jq '.branch_policies[] | [.id, .name, .type] | @tsv'); then
+        fail "Could not read the deployment policies of ${WORKFLOW_ENV}"
+        return 1
+    fi
+    while IFS=$'\t' read -r -u 3 id name type; do
+        [[ -n "$id" ]] || continue
+        if [[ "$name" == main && "$type" == branch ]]; then has_main=true; continue; fi
+        gh api -X DELETE "${path}/deployment-branch-policies/${id}" > /dev/null \
+            || { fail "Could not remove deployment policy ${type} ${name} from ${WORKFLOW_ENV}"; return 1; }
+        note "Removed deployment policy ${type} ${name} from ${WORKFLOW_ENV}"
+    done 3<<< "$policies"
+    if ! $has_main; then
         gh api -X POST "${path}/deployment-branch-policies" -f name=main -f type=branch > /dev/null \
             || { fail "Could not limit ${WORKFLOW_ENV} to main"; return 1; }
     fi
