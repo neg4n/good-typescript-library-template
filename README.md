@@ -18,7 +18,7 @@ And believe me. **It is good.**
 - ✅ **Build Validation** - Uses `@arethetypeswrong/cli` to check package exports
 - 🧪 **Automated Testing** - Vitest with coverage reporting
 - 🎨 **Code Quality** - Biome linting and formatting with pre-commit hooks
-- 🚀 **Automated Releases** - Semantic versioning with changelog generation
+- 🚀 **Reviewed, staged releases** - [Changesets](https://changesets.dev) "Version Packages" PRs, staged on npm through trusted publishing (OIDC) and approved with 2FA. No npm token anywhere
 - ⚙️ **CI/CD Pipeline** - GitHub Actions for testing and publishing
 - 🔧 **One-Click Setup** - Automated repository configuration with `init.sh` script
     - 🏛️ **Repository rulesets** - Branch protection with linear history and PR reviews
@@ -26,7 +26,7 @@ And believe me. **It is good.**
     - 🔄 **Merge restrictions** - Rebase-only workflow at repository and ruleset levels
     - 👑 **Admin bypass** - Repository administrators can bypass protection rules
     - 🔍 **Actions verification** - Ensure GitHub Actions are enabled
-    - 🗝️ **Secrets validation** - Check and guide setup of required secrets
+    - 📦 **npm setup** - Package name, repository metadata, npm package creation and the trusted publisher
 
 ## Tech Stack
 
@@ -35,7 +35,7 @@ And believe me. **It is good.**
 - **Biome** - Fast linting and formatting
 - **Vitest** - Testing with coverage reports
 - **Husky** - Pre-commit hooks for code quality
-- **Semantic Release** - Automated versioning and releases
+- **Changesets** - Versioning, changelogs and the release PR
 - **pnpm** - Fast package management with Corepack
 - **GitHub Actions** - CI/CD pipeline
 
@@ -63,45 +63,60 @@ If for some reason you can't run the mentioned commands in your terminal, click 
 
 ### 2. Minimal Setup
 
-Run the initialization script to automatically configure your repository:
+Run the initialization script. It configures the GitHub repository and npm publishing, and you can re-run it at any time:
 
 ```bash
-# One-command setup
 ./init.sh
 ```
+
+You need `gh` (logged in), `jq`, Node.js 22.14+ with Corepack, and an npm account with two-factor authentication.
 
 This script will:
 - 🔒 **Create repository rulesets** for branch protection (linear history, PR reviews)
 - 🚫 **Disable unnecessary features** (wikis, projects, squash/merge commits)
 - ⚙️ **Configure merge settings** (rebase-only workflow at repository and ruleset levels)
 - 👤 **Grant admin bypass** permissions for repository administrators
-- 🔧 **Verify GitHub Actions** and validate repository configuration
-- 🔑 **Check required secrets** and provide setup instructions
+- 🤖 **Let GitHub Actions open the Version Packages PR**. The default workflow token stays read-only
+- 📝 **Fill in `package.json`**: asks for the npm package name and writes `repository`, `homepage` and `bugs` from this GitHub repository
+- 🏷️ **Create the `npm-publish` environment**, limited to `main`
+- 📦 **Create the package on npm** if it does not exist yet. npm trusts a workflow only for an existing package, so `init.sh` stages a throwaway placeholder with your login and rejects it again. No code is published
+- 🤝 **Configure npm trusted publishing**: `.github/workflows/release.yml` in this repository, environment `npm-publish`, allowed to *stage* only
+- 🔐 **Lock the package down**: publishing requires 2FA, and tokens cannot publish
+- 🚦 **Run the first release**: CI stages your package at `0.0.0` and you approve it with 2FA. This tests the whole pipeline while you are at the terminal, and uses the new trust config before npm expires it (after 2 days)
 
-### 3. Required Secrets
+Sample output:
 
-The script will guide you to set up these secrets if missing:
-
-**NPM_TOKEN** (for publishing):
-```bash
-# Generate NPM token with OTP for enhanced security
-pnpm token create --otp=<YOUR_OTP> --registry=https://registry.npmjs.org/
-
-# Set the token as repository secret
-gh secret set NPM_TOKEN --body "your-npm-token-here"
+```
+ Repository: alice/my-lib
+ ✓ Repository settings configured
+ ✓ GitHub Actions may open the Version Packages PR
+ npm package name [my-lib]:
+ ✓ package.json initialized
+ ✓ GitHub environment npm-publish: deployments from main only
+ ✓ npm: logged in as alice
+ my-lib@0.0.0 (.)
+   my-lib is not on npm yet. Staging a placeholder makes npm create it. No code is published.
+   Create my-lib on npm now? [Y/n]
+ ✓ npm package my-lib created (placeholder only)
+ ✓ my-lib: trusted publisher created (stage only): .github/workflows/release.yml, environment npm-publish
+ ✓ my-lib: publishing requires 2FA, tokens disallowed
+ Commit package.json and push it to main? [Y/n]
+ ✓ package.json pushed to main
+ ✓ Branch protection ruleset created
+ ✓ Release workflow started: it stages my-lib@0.0.0 on npm
+ Wait for it and approve with 2FA now? [Y/n]
+ ✓ No repository secrets required
 ```
 
-**ACTIONS_BRANCH_PROTECTION_BYPASS** (for automated releases):
-```bash
-# Create a fine-grained Personal Access Token scoped to this repository only,
-# with Repository permissions → Contents: Read and write (nothing else).
-# The token owner must be a repository admin so the ruleset bypass applies.
-# The release workflow passes it only to the semantic-release step.
-# Visit: https://github.com/settings/personal-access-tokens/new
+Options:
+- `./init.sh --skip-npm` configures only the GitHub side.
+- `./init.sh --yes` takes the default answer of every prompt. Without a terminal and without `--yes`, a prompt stops the script with a message.
 
-# Set the PAT as repository secret
-gh secret set ACTIONS_BRANCH_PROTECTION_BYPASS --body "your-pat-token-here"
-```
+To set up npm again later, for example after you rename the repository or the workflow, run `./init.sh` or only `scripts/release.sh setup`.
+
+### 3. Secrets
+
+None. npm authenticates the release workflow through OIDC, and no CI job pushes to `main`, so there is no `NPM_TOKEN` and no branch-protection bypass token. If you upgraded from an older version of this template, `init.sh` offers to delete the old `NPM_TOKEN` and `ACTIONS_BRANCH_PROTECTION_BYPASS` secrets.
 
 ## Scripts
 
@@ -116,7 +131,32 @@ gh secret set ACTIONS_BRANCH_PROTECTION_BYPASS --body "your-pat-token-here"
 | `pnpm lint` | Check linting and formatting |
 | `pnpm lint:fix` | Fix linting and formatting issues |
 | `pnpm typecheck` | TypeScript type checking |
-| `pnpm release` | Create release (CI only) |
+| `pnpm changeset` | Describe a change for the next release |
+
+## Releasing
+
+1. **Add a changeset to your PR.** Run `pnpm changeset`, pick patch, minor or major, and write the changelog line. Commit the file in `.changeset/`.
+2. **Merge the PR.** CI opens or updates a PR called **Version Packages**. It bumps `package.json`, writes `CHANGELOG.md` and deletes the used changesets. More merged changesets update the same PR.
+3. **Review and merge the Version Packages PR.** It follows the same rules as any other PR (one approval, rebase merge). github-actions opened it, so you can approve it yourself. GitHub does not start `pull_request` runs for a PR that GitHub Actions opened, so the release workflow starts `test-coverage.yml` on it with `workflow_dispatch`.
+4. **Approve on npm.** The merge makes CI build the package and *stage* it on npm, with provenance. CI also creates the tag (`v1.2.0`) and a GitHub release that says the version is staged, not live. The run summary lists what is waiting. Nothing is live until you approve it with 2FA:
+
+   ```bash
+   pnpm stage list                 # what is waiting
+   pnpm stage download <stage-id>  # optional: inspect the exact tarball
+   pnpm stage approve              # pick interactively; one OTP for the batch
+   ```
+
+   The next release run removes the "staged, not live" note from the GitHub release.
+
+**Rejecting a staged version.** Run `pnpm stage reject <stage-id>`. Delete the GitHub release with `gh release delete v1.2.0`, but keep the tag: it tells CI that this version number was already staged, so CI never stages it again with different contents. Then merge the fix with a new changeset. The next Version Packages PR moves on to the next version.
+
+**A release run failed?** The run summary says why. `preflight` names the fix when `repository.url`, the workflow or the npm package does not match. An OIDC error in `publish` means npm does not trust the workflow for that package (a renamed repository or workflow, or an expired trust config). Run `./init.sh`, then **Re-run** the workflow. Missing tags and releases are created on the next run.
+
+Known limits:
+- A tag and a GitHub release exist from the moment CI stages a version, before anyone approves it. npm sends no approval event that CI could wait for.
+- In a workspace, when some planned versions already have tags and others do not, CI stages all of them and prints a warning.
+- A repository that is not public gets no provenance attestations.
+- npm drops a new trusted-publisher config that is not used within 2 days. `init.sh` uses it right away with the first release.
 
 ## Renovate
 
@@ -201,14 +241,14 @@ git commit -m "chore: update pnpm lockfile"
 Linear history provides several benefits for library releases:
 
 - **Clean commit history** - Easy to track changes and debug issues
-- **Simplified releases** - Semantic release works better with linear commits
+- **Reviewable releases** - Every version bump arrives as its own Version Packages commit
 - **Clear changelog** - Each commit represents a complete change
 - **Better debugging** - `git bisect` works more effectively
 - **Consistent workflow** - Forces proper PR review process
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development workflow, commit conventions, and contribution guidelines.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, changesets, and contribution guidelines.
 
 ## License
 
