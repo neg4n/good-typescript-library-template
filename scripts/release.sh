@@ -8,7 +8,8 @@
 #
 # Usage: scripts/release.sh <command>
 #
-#   setup [--yes]  Maintainer, local, logged in to npm. For every public
+#   setup [--yes]  Maintainer, local, logged in to npm. Immutable GitHub
+#                  releases, then for every public
 #                  package: GitHub environment limited to main, npm package
 #                  (bootstrap stub if absent), stage-only trusted publisher,
 #                  2FA required for publishing. Idempotent. init.sh runs it.
@@ -481,6 +482,22 @@ npm_login() {
     ok "npm: logged in as ${NPM_USER}"
 }
 
+# Once published, a release's tag cannot move or be deleted and its assets
+# cannot change, and GitHub attests it. Notes stay editable, so sync can still
+# remove the "staged, not live" note. A tag name of a deleted immutable release
+# can never be reused, which matches the rule that a staged version number is
+# spent. Not fatal: GitHub may refuse it (plan, permissions).
+ensure_immutable_releases() {
+    local repo="$1" path="repos/$1/immutable-releases"
+    if [[ "$(gh api "$path" --jq .enabled 2> /dev/null)" == true ]]; then
+        ok "Immutable releases: already on"
+    elif gh api -X PUT "$path" > /dev/null 2>&1; then
+        ok "Immutable releases: on (tags and assets locked once published)"
+    else
+        warn "Could not turn on immutable releases. Turn it on in Settings > General > Releases"
+    fi
+}
+
 # The trust config names this environment, and the environment admits only
 # main. A workflow edited on another branch can still mint an OIDC token, but
 # npm rejects it because the token has no matching environment claim.
@@ -617,6 +634,7 @@ cmd_setup() {
     [[ "${1:-}" == "--yes" ]] && ASSUME_YES=true
     detect_workflow || return 1
     repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || { fail "Could not read the GitHub repository"; return 1; }
+    ensure_immutable_releases "$repo"
     ensure_environment "$repo" "$WORKFLOW_ENV" || return 1
     ensure_environment "$repo" "$FOLLOWUP_ENV" "{\"wait_timer\":${FOLLOWUP_WAIT}}" \
         || warn "No ${FOLLOWUP_ENV} environment (wait timers need a public repo or a paid plan): releases still say \"staged\" until the next push to main or \`gh workflow run release.yml\`"

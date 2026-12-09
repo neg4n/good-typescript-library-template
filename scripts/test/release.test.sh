@@ -296,6 +296,40 @@ test_followup_without_wait_timer_never_loops() {
     check "explains" grep -q 'has no wait timer' <<< "$OUT"
 }
 
+existing_stage_only_package() {
+    logged_in
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    echo '{"alice":"read-write"}' > "$FAKE/npm/collaborators/my-lib"
+    printf '1\tmain\tbranch\n' > "$FAKE/gh/branch-policies"
+    echo '{"id":"cfg1","type":"github","file":"release.yml","repository":"acme/my-lib","environment":"npm-publish","permissions":["createStagedPackage"]}' > "$FAKE/npm/trust/my-lib"
+}
+
+test_setup_turns_on_immutable_releases() {
+    existing_stage_only_package
+    run setup
+    check "exit 0" test $STATUS -eq 0 &&
+    check "enabled" called "-X PUT repos/$REPO/immutable-releases" &&
+    check "reported" grep -q 'Immutable releases: on' <<< "$OUT"
+}
+
+test_setup_keeps_immutable_releases_on() {
+    existing_stage_only_package
+    echo true > "$FAKE/gh/immutable"
+    run setup
+    check "exit 0" test $STATUS -eq 0 &&
+    check "no PUT" not_called "-X PUT repos/$REPO/immutable-releases" &&
+    check "reported" grep -q 'Immutable releases: already on' <<< "$OUT"
+}
+
+test_setup_continues_when_immutable_releases_refused() {
+    existing_stage_only_package
+    touch "$FAKE/gh/immutable-refused"
+    run setup
+    check "exit 0" test $STATUS -eq 0 &&
+    check "warns with the manual step" grep -q 'Settings > General > Releases' <<< "$OUT" &&
+    check "still configures the environment" called "environments/npm-publish"
+}
+
 test_setup_creates_followup_environment() {
     logged_in
     echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"

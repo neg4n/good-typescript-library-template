@@ -18,6 +18,7 @@ And believe me. **It is good.**
 - 🧪 **Automated Testing** - Vitest with coverage reporting
 - 🎨 **Code Quality** - Ultracite (oxlint + oxfmt) linting and formatting with pre-commit hooks
 - 🚀 **Reviewed, staged releases** - [Changesets](https://changesets.dev) "Version Packages" PRs, staged on npm through trusted publishing (OIDC) and approved with 2FA. No npm token anywhere
+- 🧊 **Immutable releases** - Once a GitHub release is published, its tag cannot move or be deleted and its files cannot change. GitHub signs an attestation for every release
 - ⚙️ **CI/CD Pipeline** - GitHub Actions for testing and publishing
 - 🔧 **One-Click Setup** - Automated repository configuration with `init.sh` script
     - 🏛️ **Repository rulesets** - Branch protection with linear history and PR reviews
@@ -25,6 +26,7 @@ And believe me. **It is good.**
     - 🔄 **Merge restrictions** - Rebase-only workflow at repository and ruleset levels
     - 👑 **Admin bypass** - Repository administrators can bypass protection rules
     - 🔍 **Actions verification** - Ensure GitHub Actions are enabled
+    - 🧊 **Immutable releases** - Turned on for the repository
     - 📦 **npm setup** - Package name, repository metadata, npm package creation and the trusted publisher
 
 ## Tech Stack
@@ -77,6 +79,7 @@ This script will:
 - 👤 **Grant admin bypass** permissions for repository administrators
 - 🤖 **Let GitHub Actions open the Version Packages PR**. The default workflow token stays read-only
 - 📝 **Fill in `package.json`**: asks for the npm package name and writes `repository`, `homepage` and `bugs` from this GitHub repository
+- 🧊 **Turn on immutable releases**: a published release's tag and files are locked, and GitHub attests the release. Release notes stay editable
 - 🏷️ **Create the `npm-publish` environment**, limited to `main`
 - 📦 **Create the package on npm** if it does not exist yet. npm trusts a workflow only for an existing package, so `init.sh` stages a throwaway placeholder with your login and rejects it again. No code is published
 - 🤝 **Configure npm trusted publishing**: `.github/workflows/release.yml` in this repository, environment `npm-publish`, allowed to *stage* only
@@ -91,7 +94,9 @@ Sample output:
  ✓ GitHub Actions may open the Version Packages PR
  npm package name [my-lib]:
  ✓ package.json initialized
+ ✓ Immutable releases: on (tags and assets locked once published)
  ✓ GitHub environment npm-publish: deployments from main only
+ ✓ GitHub environment release-followup: deployments from main only
  ✓ npm: logged in as alice
  my-lib@0.0.0 (.)
    my-lib is not on npm yet. Staging a placeholder makes npm create it. No code is published.
@@ -146,7 +151,7 @@ None. npm authenticates the release workflow through OIDC, and no CI job pushes 
 
    Within 30 minutes of your approval, the "staged, not live" note disappears from the GitHub release. After staging, CI starts `release-followup.yml`, which waits 30 minutes, checks npm, and starts itself again until the version is live, at most 12 times (6 hours). The wait comes from the `release-followup` environment's wait timer, which `init.sh` creates: a waiting job uses no runner and no Actions minutes, and each check takes a few seconds. Want it updated sooner, or after the 6 hours? Run `gh workflow run release.yml`.
 
-**Rejecting a staged version.** Run `pnpm stage reject <stage-id>`. Delete the GitHub release with `gh release delete v1.2.0`, but keep the tag: it tells CI that this version number was already staged, so CI never stages it again with different contents. Then merge the fix with a new changeset. The next Version Packages PR moves on to the next version.
+**Rejecting a staged version.** Run `pnpm stage reject <stage-id>`. Delete the GitHub release with `gh release delete v1.2.0`, but keep the tag: it tells CI that this version number was already staged, so CI never stages it again with different contents. With immutable releases on, GitHub never lets that tag name be reused anyway. Then merge the fix with a new changeset. The next Version Packages PR moves on to the next version.
 
 **A release run failed?** The run summary says why. `preflight` names the fix when `repository.url`, the workflow or the npm package does not match. An OIDC error in `publish` means npm does not trust the workflow for that package (a renamed repository or workflow, or an expired trust config). Run `./init.sh`, then **Re-run** the workflow. Missing tags and releases are created on the next run.
 
