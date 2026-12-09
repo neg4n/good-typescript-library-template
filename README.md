@@ -144,7 +144,7 @@ None. npm authenticates the release workflow through OIDC, and no CI job pushes 
    pnpm stage approve              # pick interactively; one OTP for the batch
    ```
 
-   The next release run removes the "staged, not live" note from the GitHub release.
+   Within 30 minutes of your approval, the "staged, not live" note disappears from the GitHub release. After staging, CI starts `release-followup.yml`, which waits 30 minutes, checks npm, and starts itself again until the version is live, at most 12 times (6 hours). The wait comes from the `release-followup` environment's wait timer, which `init.sh` creates: a waiting job uses no runner and no Actions minutes, and each check takes a few seconds. Want it updated sooner, or after the 6 hours? Run `gh workflow run release.yml`.
 
 **Rejecting a staged version.** Run `pnpm stage reject <stage-id>`. Delete the GitHub release with `gh release delete v1.2.0`, but keep the tag: it tells CI that this version number was already staged, so CI never stages it again with different contents. Then merge the fix with a new changeset. The next Version Packages PR moves on to the next version.
 
@@ -152,6 +152,7 @@ None. npm authenticates the release workflow through OIDC, and no CI job pushes 
 
 Known limits:
 - A tag and a GitHub release exist from the moment CI stages a version, before anyone approves it. npm sends no approval event that CI could wait for.
+- Wait timers need a public repository or a paid GitHub plan. Without one, `init.sh` warns, and the note stays until the next push to `main` or `gh workflow run release.yml`.
 - In a workspace, when some planned versions already have tags and others do not, CI stages all of them and prints a warning.
 - A repository that is not public gets no provenance attestations.
 - npm drops a new trusted-publisher config that is not used within 2 days. `init.sh` uses it right away with the first release.

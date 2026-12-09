@@ -33,7 +33,7 @@ setup_case() {
     export GITHUB_REPOSITORY="$REPO" GITHUB_SHA="abc123"
     export GITHUB_OUTPUT="$CASE/output" GITHUB_STEP_SUMMARY="$CASE/summary"
     : > "$GITHUB_OUTPUT"; : > "$GITHUB_STEP_SUMMARY"
-    unset MODE STAGED_PACKAGES GITHUB_WORKFLOW_REF GITHUB_ACTIONS
+    unset MODE STAGED_PACKAGES GITHUB_WORKFLOW_REF GITHUB_ACTIONS FOLLOWUP_ATTEMPT
     mkdir -p "$CASE/repo/.github/workflows"
     cd "$CASE/repo" || exit 1
     cat > .github/workflows/release.yml <<'EOF'
@@ -220,6 +220,91 @@ test_sync_uses_workspace_tags() {
     check "exit 0" test $STATUS -eq 0 &&
     check "scoped tag" test -f "$FAKE/gh/tags/@acme%2Fa@1.0.0" &&
     check "plain tag" test -f "$FAKE/gh/tags/c@2.0.0"
+}
+
+test_sync_reports_pending_while_staged() {
+    write_changelog
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    export STAGED_PACKAGES='[{"name":"my-lib","version":"1.0.0"}]'
+    run sync
+    check "exit 0" test $STATUS -eq 0 &&
+    check "pending" grep -qx 'pending=true' "$GITHUB_OUTPUT"
+}
+
+test_sync_reports_pending_for_existing_staged_release() {
+    write_changelog
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    touch "$FAKE/gh/tags/v1.0.0"
+    staged_release_body > "$FAKE/gh/releases/v1.0.0"
+    run sync
+    check "exit 0" test $STATUS -eq 0 &&
+    check "pending" grep -qx 'pending=true' "$GITHUB_OUTPUT"
+}
+
+test_sync_not_pending_once_live() {
+    write_changelog
+    echo '["0.0.0","1.0.0"]' > "$FAKE/npm/view/my-lib"
+    touch "$FAKE/gh/tags/v1.0.0"
+    staged_release_body > "$FAKE/gh/releases/v1.0.0"
+    run sync
+    check "exit 0" test $STATUS -eq 0 &&
+    check "not pending" grep -qx 'pending=false' "$GITHUB_OUTPUT"
+}
+
+staged_release_body() {
+    printf '%s\n' "> [!NOTE]" "> \`my-lib@1.0.0\` is staged on npm, not live until a maintainer approves it (\`pnpm stage approve\`)." \
+        "<!-- release.sh: staged, not live -->" "" "### Major Changes" "" "- Parse empty input."
+}
+
+# --- followup --------------------------------------------------------------------
+
+test_followup_starts_chain_after_staging() {
+    echo 30 > "$FAKE/gh/followup-timer"
+    export STAGED_PACKAGES='[{"name":"my-lib","version":"1.0.0"}]'
+    run followup
+    check "exit 0" test $STATUS -eq 0 &&
+    check "dispatches check 1 on main" called "gh workflow run release-followup.yml --repo $REPO --ref main -f attempt=1"
+}
+
+test_followup_continues_chain() {
+    echo 30 > "$FAKE/gh/followup-timer"
+    FOLLOWUP_ATTEMPT=4 run followup
+    check "exit 0" test $STATUS -eq 0 &&
+    check "dispatches check 5" called "-f attempt=5"
+}
+
+test_followup_needs_staging_to_start() {
+    echo 30 > "$FAKE/gh/followup-timer"
+    run followup
+    check "exit 0" test $STATUS -eq 0 &&
+    check "no dispatch" not_called "gh workflow run"
+}
+
+test_followup_stops_at_the_limit() {
+    echo 30 > "$FAKE/gh/followup-timer"
+    FOLLOWUP_ATTEMPT=12 run followup
+    check "exit 0" test $STATUS -eq 0 &&
+    check "no dispatch" not_called "gh workflow run" &&
+    check "tells what to do" grep -q 'gh workflow run release.yml' "$GITHUB_STEP_SUMMARY"
+}
+
+test_followup_without_wait_timer_never_loops() {
+    export STAGED_PACKAGES='[{"name":"my-lib","version":"1.0.0"}]'
+    run followup
+    check "exit 0" test $STATUS -eq 0 &&
+    check "no dispatch" not_called "gh workflow run" &&
+    check "explains" grep -q 'has no wait timer' <<< "$OUT"
+}
+
+test_setup_creates_followup_environment() {
+    logged_in
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    echo '{"alice":"read-write"}' > "$FAKE/npm/collaborators/my-lib"
+    printf '1\tmain\tbranch\n' > "$FAKE/gh/branch-policies"
+    echo '{"id":"cfg1","type":"github","file":"release.yml","repository":"acme/my-lib","environment":"npm-publish","permissions":["createStagedPackage"]}' > "$FAKE/npm/trust/my-lib"
+    run setup
+    check "exit 0" test $STATUS -eq 0 &&
+    check "follow-up environment configured" called "-X PUT repos/$REPO/environments/release-followup"
 }
 
 # --- preflight -----------------------------------------------------------------

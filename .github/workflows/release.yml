@@ -251,6 +251,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write # git tags and GitHub releases (the main ruleset does not cover tags)
+      actions: write # start release-followup.yml after staging
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -264,7 +265,16 @@ jobs:
           node-version: 24
 
       - name: Create missing tags and GitHub releases
+        id: sync
         env:
           GH_TOKEN: ${{ github.token }}
           STAGED_PACKAGES: ${{ needs.publish.outputs.published-packages }}
         run: scripts/release.sh sync
+
+      # Updates the release once a maintainer approves the staged version.
+      - name: Check back after approval
+        if: ${{ steps.sync.outputs.pending == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGED_PACKAGES: ${{ needs.publish.outputs.published-packages }}
+        run: scripts/release.sh followup
