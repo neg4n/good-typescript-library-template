@@ -18,6 +18,13 @@
 #                  planned version already has its git tag (it was staged once).
 #   sync           CI github job. Creates missing tags and GitHub releases for
 #                  versions that were staged in this run or are live on npm.
+#                  Writes pending=true to GITHUB_OUTPUT while a release still
+#                  says "staged, not live".
+#   followup       CI, after sync reported pending. Starts release-followup.yml,
+#                  which waits FOLLOWUP_WAIT minutes on its environment's wait
+#                  timer (no runner, no billed minutes), runs sync and calls
+#                  this again. Stops when nothing is pending or after
+#                  FOLLOWUP_MAX runs.
 #   packages       Prints "<dir> <name> <version>" (tab-separated) per public package.
 #   workflow       Prints "<workflow file> <environment>" (tab-separated) that
 #                  npm trusts.
@@ -33,6 +40,10 @@ readonly NPM_PINNED="npm@11.21.3"
 readonly BOOTSTRAP_VERSION="0.0.0-bootstrap.0"
 readonly STAGE_PERMISSION="createStagedPackage"
 readonly PUBLISH_PERMISSION="createPackage"
+readonly FOLLOWUP_WORKFLOW="release-followup.yml" # must match the file name
+readonly FOLLOWUP_ENV="release-followup"          # must match its `environment:`
+readonly FOLLOWUP_WAIT=30                         # minutes between checks
+readonly FOLLOWUP_MAX=12                          # checks per staged release (6 hours)
 readonly STAGED_MARKER="<!-- release.sh: staged, not live -->"
 
 NPM=(npm)
@@ -334,7 +345,7 @@ cmd_preflight() {
 # ==============================================================================
 cmd_sync() {
     local staged="${STAGED_PACKAGES:-}" dir name version tag versions rc live staged_now
-    local body notes file sha failures=0
+    local body notes file sha failures=0 pending=false
     [[ -n "$staged" ]] || staged='[]'
     file=$(mktemp)
 
@@ -384,6 +395,7 @@ cmd_sync() {
                     fail "Could not edit release ${tag}"; failures=$((failures + 1))
                 fi
             else
+                ! $live && grep -qxF "$STAGED_MARKER" <<< "$body" && pending=true
                 note "Release ${tag} is up to date"
             fi
             continue
@@ -408,14 +420,44 @@ cmd_sync() {
         local flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" --notes-file "$file")
         [[ "$version" == *-* ]] && flags+=(--prerelease)
         if gh release create "$tag" "${flags[@]}" > /dev/null; then
-            if $live; then ok "Created release ${tag}"; else ok "Created release ${tag} (staged, not live)"; fi
+            if $live; then ok "Created release ${tag}"; else ok "Created release ${tag} (staged, not live)"; pending=true; fi
         else
             fail "Could not create release ${tag}"; failures=$((failures + 1))
         fi
     done 3< <(packages)
 
     rm -f "$file"
+    [[ -n "${GITHUB_OUTPUT:-}" ]] && echo "pending=${pending}" >> "$GITHUB_OUTPUT"
     [[ $failures -eq 0 ]]
+}
+
+# FOLLOWUP_ATTEMPT is 0 from release.yml (which starts a chain only when it
+# staged something) and N from the Nth follow-up run. The wait timer is
+# checked first: without it every run would start the next one at once.
+cmd_followup() {
+    local attempt="${FOLLOWUP_ATTEMPT:-0}" staged="${STAGED_PACKAGES:-}" timer
+    [[ "$attempt" =~ ^[0-9]+$ ]] || { fail "FOLLOWUP_ATTEMPT must be a number, not '${attempt}'"; return 1; }
+    if [[ $attempt -eq 0 ]] && ! jq -e 'length > 0' <<< "${staged:-[]}" > /dev/null 2>&1; then
+        note "Nothing staged in this run, no follow-up"
+        return 0
+    fi
+    if [[ $attempt -ge $FOLLOWUP_MAX ]]; then
+        note "Still staged after ${FOLLOWUP_MAX} checks. After approving, run: gh workflow run release.yml"
+        summary "Still staged after ${FOLLOWUP_MAX} checks. After you approve it, run \`gh workflow run release.yml\` to update the release."
+        return 0
+    fi
+    timer=$(gh api "repos/${GITHUB_REPOSITORY}/environments/${FOLLOWUP_ENV}" \
+        --jq '[.protection_rules[]? | select(.type == "wait_timer") | .wait_timer] | max // 0' 2> /dev/null)
+    if ! [[ "$timer" =~ ^[0-9]+$ ]] || [[ $timer -lt 1 ]]; then
+        warn "Environment ${FOLLOWUP_ENV} has no wait timer, so no follow-up (run ./init.sh). After approving, run: gh workflow run release.yml"
+        return 0
+    fi
+    if gh workflow run "$FOLLOWUP_WORKFLOW" --repo "$GITHUB_REPOSITORY" --ref main \
+            -f attempt="$((attempt + 1))" > /dev/null; then
+        ok "Checking again in ${timer} minutes (check $((attempt + 1)) of ${FOLLOWUP_MAX})"
+    else
+        warn "Could not start ${FOLLOWUP_WORKFLOW}. After approving, run: gh workflow run release.yml"
+    fi
 }
 
 # ==============================================================================
@@ -442,11 +484,14 @@ npm_login() {
 # The trust config names this environment, and the environment admits only
 # main. A workflow edited on another branch can still mint an OIDC token, but
 # npm rejects it because the token has no matching environment claim.
+# Also used for the follow-up environment, with its wait timer in $3.
 ensure_environment() {
-    local repo="$1" path
-    path="repos/${repo}/environments/${WORKFLOW_ENV}"
-    if ! gh api -X PUT "$path" --input - > /dev/null <<< '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'; then
-        fail "Could not configure GitHub environment ${WORKFLOW_ENV}"
+    local repo="$1" env="$2" settings="${3:-}" path
+    [[ -n "$settings" ]] || settings='{}'
+    path="repos/${repo}/environments/${env}"
+    if ! jq -c '. + {deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}}' <<< "$settings" \
+            | gh api -X PUT "$path" --input - > /dev/null; then
+        fail "Could not configure GitHub environment ${env}"
         return 1
     fi
     # Reconcile the policy list to exactly the branch main: any other branch
@@ -454,21 +499,21 @@ ensure_environment() {
     local policies id name type has_main=false
     if ! policies=$(gh api "${path}/deployment-branch-policies" \
             --jq '.branch_policies[] | [.id, .name, .type] | @tsv'); then
-        fail "Could not read the deployment policies of ${WORKFLOW_ENV}"
+        fail "Could not read the deployment policies of ${env}"
         return 1
     fi
     while IFS=$'\t' read -r -u 3 id name type; do
         [[ -n "$id" ]] || continue
         if [[ "$name" == main && "$type" == branch ]]; then has_main=true; continue; fi
         gh api -X DELETE "${path}/deployment-branch-policies/${id}" > /dev/null \
-            || { fail "Could not remove deployment policy ${type} ${name} from ${WORKFLOW_ENV}"; return 1; }
-        note "Removed deployment policy ${type} ${name} from ${WORKFLOW_ENV}"
+            || { fail "Could not remove deployment policy ${type} ${name} from ${env}"; return 1; }
+        note "Removed deployment policy ${type} ${name} from ${env}"
     done 3<<< "$policies"
     if ! $has_main; then
         gh api -X POST "${path}/deployment-branch-policies" -f name=main -f type=branch > /dev/null \
-            || { fail "Could not limit ${WORKFLOW_ENV} to main"; return 1; }
+            || { fail "Could not limit ${env} to main"; return 1; }
     fi
-    ok "GitHub environment ${WORKFLOW_ENV}: deployments from main only"
+    ok "GitHub environment ${env}: deployments from main only"
 }
 
 # absent | ours | taken | error. Only E404 means absent: a network or auth
@@ -572,7 +617,9 @@ cmd_setup() {
     [[ "${1:-}" == "--yes" ]] && ASSUME_YES=true
     detect_workflow || return 1
     repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || { fail "Could not read the GitHub repository"; return 1; }
-    ensure_environment "$repo" || return 1
+    ensure_environment "$repo" "$WORKFLOW_ENV" || return 1
+    ensure_environment "$repo" "$FOLLOWUP_ENV" "{\"wait_timer\":${FOLLOWUP_WAIT}}" \
+        || warn "No ${FOLLOWUP_ENV} environment (wait timers need a public repo or a paid plan): releases still say \"staged\" until the next push to main or \`gh workflow run release.yml\`"
     npm_login || return 1
 
     while IFS=$'\t' read -r -u 3 dir name version; do
@@ -609,9 +656,10 @@ main() {
         preflight) cmd_preflight ;;
         guard) cmd_guard ;;
         sync) cmd_sync ;;
+        followup) cmd_followup ;;
         packages) packages ;;
         workflow) detect_workflow && printf '%s\t%s\n' "$WORKFLOW_FILE" "$WORKFLOW_ENV" ;;
-        *) echo "usage: scripts/release.sh setup [--yes]|preflight|guard|sync|packages|workflow" >&2; exit 2 ;;
+        *) echo "usage: scripts/release.sh setup [--yes]|preflight|guard|sync|followup|packages|workflow" >&2; exit 2 ;;
     esac
 }
 

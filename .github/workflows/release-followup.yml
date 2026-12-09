@@ -1,0 +1,57 @@
+name: "Release follow-up"
+
+# Removes the "staged, not live" note from a GitHub release once a maintainer
+# approves the version on npm. npm tells GitHub nothing on approval, so
+# release.yml starts this after it stages a version and each run starts the
+# next one until the version is live, at most 12 times (scripts/release.sh
+# followup). The wait between runs is the release-followup environment's wait
+# timer (30 minutes, set by ./init.sh): a waiting job holds no runner and
+# bills no minutes. Each run takes a few seconds. No npm credentials.
+
+on:
+  workflow_dispatch:
+    inputs:
+      attempt:
+        description: "Check number (stops after 12)"
+        required: false
+        default: "1"
+
+permissions: {}
+
+# One run at a time. Not cancel-in-progress: each run starts the next one
+# while it is still running, and must not be cancelled by it. A new chain
+# queues behind a waiting run (GitHub keeps one pending run per group).
+concurrency:
+  group: release-followup
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: ${{ !github.event.repository.is_template && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release-followup
+    permissions:
+      contents: write # git tags and GitHub releases
+      actions: write # start the next check
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # sync tags a healed version at the commit that set it
+
+      # The runner's preinstalled Node, npm, gh and jq are enough: sync only
+      # reads public npm metadata.
+      - name: Update GitHub releases
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh sync
+
+      - name: Check again later
+        if: ${{ steps.sync.outputs.pending == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FOLLOWUP_ATTEMPT: ${{ inputs.attempt }}
+        run: scripts/release.sh followup
