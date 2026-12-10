@@ -466,6 +466,41 @@ test_setup_recreates_package_after_the_block() {
     check "stub staged" called "npm stage publish"
 }
 
+# The registry document of marked-github-markdown-alerts after its
+# placeholder was rejected, moved 2 days back so npm's 24 hours are over.
+# The rejected 0.0.0-bootstrap.0 appears nowhere in it.
+unpublished_doc() {
+    jq -n '(now - 172800) as $t | ($t | todate) as $d | {time: {created: $d, modified: $d,
+        "0.0.0-stage": $d, unpublished: {time: $d, versions: ["0.0.0-stage"]}}}'
+}
+
+test_setup_skips_placeholder_number_of_a_deleted_package() {
+    logged_in
+    unpublished_doc > "$FAKE/registry/my-lib"
+    run setup --yes
+    check "exit 0" test $STATUS -eq 0 &&
+    check "stub is bootstrap.1" grep -q '"0.0.0-bootstrap.1"' "$FAKE/staged-package.json"
+}
+
+test_setup_tries_next_placeholder_number_when_refused() {
+    logged_in
+    unpublished_doc > "$FAKE/registry/my-lib"
+    echo 0.0.0-bootstrap.1 > "$FAKE/npm/stage-refused"
+    run setup --yes
+    check "exit 0" test $STATUS -eq 0 &&
+    check "says it retries" grep -q 'npm refused 0.0.0-bootstrap.1. Trying 0.0.0-bootstrap.2.' <<< "$OUT" &&
+    check "stub is bootstrap.2" grep -q '"0.0.0-bootstrap.2"' "$FAKE/staged-package.json"
+}
+
+test_setup_gives_up_after_three_placeholder_numbers() {
+    logged_in
+    printf '%s\n' 0.0.0-bootstrap.0 0.0.0-bootstrap.1 0.0.0-bootstrap.2 > "$FAKE/npm/stage-refused"
+    run setup --yes
+    check "exit 1" test $STATUS -eq 1 &&
+    check "explains" grep -q 'tried 3 placeholder versions' <<< "$OUT" &&
+    check "no trust" not_called "npm trust github"
+}
+
 test_approve_approves_only_the_current_version() {
     placeholder_package
     run approve --yes
