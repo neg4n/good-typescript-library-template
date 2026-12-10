@@ -403,6 +403,16 @@ test_setup_bootstraps_absent_package_on_e404() {
     check "environment limited to main" called "deployment-branch-policies -f name=main -f type=branch"
 }
 
+# npm asks for 2FA in the browser only when it can talk to the terminal.
+test_setup_lets_npm_2fa_prompts_through() {
+    logged_in
+    echo '[{"id":"11111111-1111-4111-8111-111111111111","packageName":"my-lib","version":"0.0.0-bootstrap.0"}]' > "$FAKE/npm/stage-list"
+    run setup --yes
+    check "exit 0" test $STATUS -eq 0 &&
+    check "stage reject prompt shown" grep -q 'fake npm: 2FA prompt for stage reject' <<< "$OUT" &&
+    check "access set prompt shown" grep -q 'fake npm: 2FA prompt for access set' <<< "$OUT"
+}
+
 test_setup_prompt_without_tty_fails_loudly() {
     logged_in
     run setup

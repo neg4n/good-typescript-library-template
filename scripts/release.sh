@@ -577,7 +577,9 @@ bootstrap_package() {
     rm -rf "$tmp"
     id=$("${NPM[@]}" stage list "$name" --json --registry="$REGISTRY" 2> /dev/null \
         | jq -r --arg v "$BOOTSTRAP_VERSION" '.[] | select(.version == $v) | .id' | head -1)
-    if [[ -n "$id" ]] && "${NPM[@]}" stage reject "$id" --registry="$REGISTRY" > /dev/null; then
+    # No redirection on npm calls that need 2FA: npm opens the browser login
+    # only when stdin and stdout are a terminal, and otherwise fails with EOTP.
+    if [[ -n "$id" ]] && "${NPM[@]}" stage reject "$id" --registry="$REGISTRY"; then
         ok "npm package ${name} created (placeholder only)"
     else
         warn "${name} created. Reject the bootstrap stub later: npm stage list ${name}"
@@ -622,7 +624,7 @@ ensure_trust() {
 
 # With OIDC in place no token needs to publish: require 2FA, disallow tokens.
 harden_package() {
-    if "${NPM[@]}" access set mfa=publish "$1" --registry="$REGISTRY" > /dev/null 2>&1; then
+    if "${NPM[@]}" access set mfa=publish "$1" --registry="$REGISTRY"; then
         ok "$1: publishing requires 2FA, tokens disallowed"
     else
         warn "$1: set it on npmjs.com > $1 > Settings > Publishing access"
