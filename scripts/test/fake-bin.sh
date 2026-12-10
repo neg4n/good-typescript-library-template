@@ -41,7 +41,13 @@ npm)
     stage)
         case "$2" in
         list) cat "$FAKE/npm/stage-list" 2> /dev/null || echo '[]' ;;
-        publish) cp package.json "$FAKE/staged-package.json" ;;
+        publish)
+            # Versions listed in "$FAKE/npm/stage-refused" are refused.
+            v=$(jq -r .version package.json)
+            if grep -qx "$v" "$FAKE/npm/stage-refused" 2> /dev/null; then
+                echo "npm error code E403" >&2; exit 1
+            fi
+            cp package.json "$FAKE/staged-package.json" ;;
         reject) echo "fake npm: 2FA prompt for stage reject" ;;
         approve) echo "fake npm: 2FA prompt for stage approve" ;;
         esac ;;

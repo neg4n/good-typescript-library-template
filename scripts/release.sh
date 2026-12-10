@@ -588,45 +588,68 @@ package_state() {
 # makes npm create the package (public placeholder 0.0.0-stage). The stub is
 # rejected right away, so the staging queue holds only real releases.
 bootstrap_package() {
-    local repo="$1" name="$2" tmp version until n
+    local repo="$1" name="$2" tmp version until n attempt staged=false
     until=$(unpublish_block_until "$name")
     if [[ -n "$until" ]]; then
         fail "npm unpublished ${name} and refuses the name until ${until} (npm's 24-hour rule). Re-run ./init.sh after that."
         return 1
     fi
-    # One past every placeholder npm has seen for this name: a version
-    # number cannot be used twice, also after a reject or an unpublish.
-    n=$({ registry_doc "$name" | jq -r '(.time // {}) | (keys[]?, .unpublished.versions[]?)'
-          "${NPM[@]}" stage list "$name" --json --registry="$REGISTRY" | jq -r '.[]?.version'
-        } 2> /dev/null | sed -n "s/^${BOOTSTRAP_PREFIX//./\\.}\([0-9][0-9]*\)$/\1/p" | sort -n | tail -1)
-    version="${BOOTSTRAP_PREFIX}$(( ${n:--1} + 1 ))"
-    note "${name} is not on npm yet. Staging a placeholder (${version}) makes npm create it. No code is published."
+    n=$(next_bootstrap_number "$name")
+    note "${name} is not on npm yet. Staging a placeholder (${BOOTSTRAP_PREFIX}${n}) makes npm create it. No code is published."
     ask "Create ${name} on npm now?"
     local rc=$?
     if [[ $rc -ne 0 ]]; then
         [[ $rc -eq 1 ]] && fail "Skipped ${name}: CI cannot stage it until it exists on npm"
         return 1
     fi
+    # npm may refuse a placeholder number it saw before without saying so
+    # anywhere we can read: on a refusal, try the next number.
     tmp=$(mktemp -d)
-    jq -n --arg n "$name" --arg v "$version" --arg r "git+https://github.com/${repo}.git" \
-        '{name: $n, version: $v, description: "Reserved. Releases come from GitHub Actions.",
-          repository: {type: "git", url: $r}}' > "$tmp/package.json"
-    if ! (cd "$tmp" && "${NPM[@]}" stage publish --tag bootstrap --access public --registry="$REGISTRY"); then
-        rm -rf "$tmp"
+    for attempt in 1 2 3; do
+        version="${BOOTSTRAP_PREFIX}${n}"
+        jq -n --arg n "$name" --arg v "$version" --arg r "git+https://github.com/${repo}.git" \
+            '{name: $n, version: $v, description: "Reserved. Releases come from GitHub Actions.",
+              repository: {type: "git", url: $r}}' > "$tmp/package.json"
+        if (cd "$tmp" && "${NPM[@]}" stage publish --tag bootstrap --access public --registry="$REGISTRY"); then
+            staged=true
+            break
+        fi
         until=$(unpublish_block_until "$name")
         if [[ -n "$until" ]]; then
+            rm -rf "$tmp"
             fail "npm refuses ${name} until ${until}: it was unpublished less than 24 hours ago. Re-run ./init.sh after that."
-        else
-            fail "Could not create ${name} on npm"
+            return 1
         fi
+        n=$((n + 1))
+        [[ $attempt -lt 3 ]] && note "npm refused ${version}. Trying ${BOOTSTRAP_PREFIX}${n}."
+    done
+    rm -rf "$tmp"
+    if ! $staged; then
+        fail "Could not create ${name} on npm (tried 3 placeholder versions)"
         return 1
     fi
-    rm -rf "$tmp"
     # The staged placeholder is what keeps a new package on npm: rejecting it
     # before a real version is live unpublishes the package and blocks the
     # name for 24 hours. `approve` and later setup runs remove it.
     ok "npm package ${name} created (placeholder ${version}, staged, no code)"
     note "Leave the placeholder staged. It is removed after the first release is live."
+}
+
+# The N for the next 0.0.0-bootstrap.N. npm keeps no public record of a
+# rejected placeholder, so the registry cannot list the numbers used before.
+# What it does keep: time.unpublished when the package was deleted, which
+# means at least one earlier life (and placeholder). Start past that, and past
+# every placeholder number npm does list.
+next_bootstrap_number() {
+    local name="$1" doc max lives
+    doc=$(registry_doc "$name")
+    max=$({ jq -r '(.time // {}) | (keys[]?, .unpublished.versions[]?)' <<< "$doc"
+            "${NPM[@]}" stage list "$name" --json --registry="$REGISTRY" | jq -r '.[]?.version'
+          } 2> /dev/null | sed -n "s/^${BOOTSTRAP_PREFIX//./\\.}\([0-9][0-9]*\)$/\1/p" | sort -n | tail -1)
+    lives=0
+    jq -e '.time.unpublished.time != null' <<< "$doc" > /dev/null 2>&1 && lives=1
+    max=$(( ${max:--1} + 1 ))
+    echo $(( max > lives ? max : lives ))
 }
 
 # Rejects staged placeholders, but only once a real version is live: before
