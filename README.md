@@ -261,4 +261,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, changesets,
 
 ## License
 
-The MIT License
+Released under the [MIT](LICENSE) license. Copyright © 2025–2026 Igor Klepacki, trading as Enfour Digital.
