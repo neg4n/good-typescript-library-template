@@ -34,13 +34,15 @@ npm)
         echo "npm error 404 Not Found - GET https://registry.npmjs.org/$2 - Not found" >&2
         exit 1 ;;
     access)
-        if [[ "$2" == "list" ]]; then cat "$FAKE/npm/collaborators/$(key "$4")" 2> /dev/null || echo '{}'; fi ;;
+        if [[ "$2" == "list" ]]; then cat "$FAKE/npm/collaborators/$(key "$4")" 2> /dev/null || echo '{}'; fi
+        if [[ "$2" == "set" ]]; then echo "fake npm: 2FA prompt for access set"; fi ;;
     trust)
         if [[ "$2" == "list" ]]; then cat "$FAKE/npm/trust/$(key "$3")" 2> /dev/null; fi ;;
     stage)
         case "$2" in
         list) cat "$FAKE/npm/stage-list" 2> /dev/null || echo '[]' ;;
         publish) cp package.json "$FAKE/staged-package.json" ;;
+        reject) echo "fake npm: 2FA prompt for stage reject" ;;
         esac ;;
     esac ;;
 gh)
