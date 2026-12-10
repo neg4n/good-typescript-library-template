@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fake gh, npm, pnpm and git for scripts/test/release.test.sh. Installed under
+# Fake gh, npm, pnpm, git and curl for scripts/test/release.test.sh. Installed under
 # each of those names on PATH. Every call is appended to "$FAKE/calls" and
 # answers come from files under "$FAKE", so a test sets up state with files
 # and asserts on files. Nothing here touches the network.
@@ -43,6 +43,7 @@ npm)
         list) cat "$FAKE/npm/stage-list" 2> /dev/null || echo '[]' ;;
         publish) cp package.json "$FAKE/staged-package.json" ;;
         reject) echo "fake npm: 2FA prompt for stage reject" ;;
+        approve) echo "fake npm: 2FA prompt for stage approve" ;;
         esac ;;
     esac ;;
 gh)
@@ -87,4 +88,8 @@ git)
     case "${1:-}" in log | show) PATH="$BASE_PATH" exec git "$@" ;; esac
     exit 0 ;;
 pnpm) exit 0 ;;
+curl)
+    # Registry documents: "$FAKE/registry/<name>", else npm's 404 body.
+    url="${*: -1}"; name="${url#https://registry.npmjs.org/}"; name="${name//%2f//}"
+    cat "$FAKE/registry/$(key "$name")" 2> /dev/null || echo '{"error":"Not found"}' ;;
 esac

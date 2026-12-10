@@ -25,9 +25,9 @@ REPO="acme/my-lib"
 setup_case() {
     CASE=$(mktemp -d)
     export FAKE="$CASE/fake"
-    mkdir -p "$FAKE/bin" "$FAKE/npm/view" "$FAKE/npm/trust" "$FAKE/npm/collaborators" "$FAKE/gh/tags" "$FAKE/gh/releases"
+    mkdir -p "$FAKE/bin" "$FAKE/registry" "$FAKE/npm/view" "$FAKE/npm/trust" "$FAKE/npm/collaborators" "$FAKE/gh/tags" "$FAKE/gh/releases"
     : > "$FAKE/calls"
-    for tool in gh npm pnpm git; do ln -s "$FAKE_BIN" "$FAKE/bin/$tool"; done
+    for tool in gh npm pnpm git curl; do ln -s "$FAKE_BIN" "$FAKE/bin/$tool"; done
     echo "$REPO" > "$FAKE/gh-repo"
     export PATH="$FAKE/bin:$BASE_PATH"
     export GITHUB_REPOSITORY="$REPO" GITHUB_SHA="abc123"
@@ -391,26 +391,109 @@ test_setup_treats_only_e404_as_absent() {
 
 test_setup_bootstraps_absent_package_on_e404() {
     logged_in
-    echo '[{"id":"11111111-1111-4111-8111-111111111111","packageName":"my-lib","version":"0.0.0-bootstrap.0"}]' > "$FAKE/npm/stage-list"
     run setup --yes
     check "exit 0" test $STATUS -eq 0 &&
     check "stub staged under a dist-tag" called "npm stage publish --tag bootstrap --access public" &&
     check "stub is the bootstrap version" grep -q '"0.0.0-bootstrap.0"' "$FAKE/staged-package.json" &&
-    check "stub rejected" called "npm stage reject 11111111-1111-4111-8111-111111111111" &&
+    check "stub kept: rejecting it would unpublish the package" not_called "npm stage reject" &&
     check "stage-only trust" called "npm trust github my-lib --repo $REPO --file release.yml --env npm-publish --allow-stage-publish --yes" &&
     check "never allow-publish" not_called "--allow-publish " &&
     check "2FA required" called "npm access set mfa=publish my-lib" &&
     check "environment limited to main" called "deployment-branch-policies -f name=main -f type=branch"
 }
 
+# A package whose only version is npm's placeholder, with our stub staged.
+placeholder_package() {
+    logged_in
+    echo '{"alice":"read-write"}' > "$FAKE/npm/collaborators/my-lib"
+    printf '1\tmain\tbranch\n' > "$FAKE/gh/branch-policies"
+    echo '{"id":"cfg1","type":"github","file":"release.yml","repository":"acme/my-lib","environment":"npm-publish","permissions":["createStagedPackage"]}' > "$FAKE/npm/trust/my-lib"
+    echo '["0.0.0-stage"]' > "$FAKE/npm/view/my-lib"
+    echo '[{"id":"stub-0","packageName":"my-lib","version":"0.0.0-bootstrap.0"},{"id":"real-1","packageName":"my-lib","version":"1.0.0"}]' > "$FAKE/npm/stage-list"
+}
+
 # npm asks for 2FA in the browser only when it can talk to the terminal.
 test_setup_lets_npm_2fa_prompts_through() {
-    logged_in
-    echo '[{"id":"11111111-1111-4111-8111-111111111111","packageName":"my-lib","version":"0.0.0-bootstrap.0"}]' > "$FAKE/npm/stage-list"
+    placeholder_package
+    echo '["0.0.0-stage","1.0.0"]' > "$FAKE/npm/view/my-lib"
     run setup --yes
     check "exit 0" test $STATUS -eq 0 &&
     check "stage reject prompt shown" grep -q 'fake npm: 2FA prompt for stage reject' <<< "$OUT" &&
     check "access set prompt shown" grep -q 'fake npm: 2FA prompt for access set' <<< "$OUT"
+}
+
+test_setup_keeps_stub_until_a_real_version_is_live() {
+    placeholder_package
+    run setup --yes
+    check "exit 0" test $STATUS -eq 0 &&
+    check "stub not rejected" not_called "npm stage reject" &&
+    check "explains" grep -q 'placeholder stays staged until the first release is live' <<< "$OUT"
+}
+
+test_setup_removes_stub_once_a_real_version_is_live() {
+    placeholder_package
+    echo '["0.0.0-stage","1.0.0"]' > "$FAKE/npm/view/my-lib"
+    run setup --yes
+    check "exit 0" test $STATUS -eq 0 &&
+    check "stub rejected" called "npm stage reject stub-0" &&
+    check "real version untouched" not_called "stage reject real-1"
+}
+
+test_setup_uses_next_bootstrap_number() {
+    logged_in
+    echo '[{"id":"old","packageName":"my-lib","version":"0.0.0-bootstrap.0"},{"id":"older","packageName":"my-lib","version":"0.0.0-bootstrap.2"}]' > "$FAKE/npm/stage-list"
+    run setup --yes
+    check "exit 0" test $STATUS -eq 0 &&
+    check "stub is bootstrap.3" grep -q '"0.0.0-bootstrap.3"' "$FAKE/staged-package.json"
+}
+
+test_setup_reports_npm_unpublish_block() {
+    logged_in
+    jq -n '{time: {created: (now - 3600 | todate), "0.0.0-stage": (now - 3600 | todate),
+            unpublished: {time: (now - 3600 | todate), versions: ["0.0.0-stage"]}}}' > "$FAKE/registry/my-lib"
+    run setup --yes
+    check "exit 1" test $STATUS -eq 1 &&
+    check "says until when" grep -q "refuses the name until 20" <<< "$OUT" &&
+    check "no stub staged" not_called "npm stage publish"
+}
+
+test_setup_recreates_package_after_the_block() {
+    logged_in
+    jq -n '{time: {created: (now - 90000 | todate), "0.0.0-stage": (now - 90000 | todate),
+            unpublished: {time: (now - 90000 | todate), versions: ["0.0.0-stage"]}}}' > "$FAKE/registry/my-lib"
+    run setup --yes
+    check "exit 0" test $STATUS -eq 0 &&
+    check "stub staged" called "npm stage publish"
+}
+
+test_approve_approves_only_the_current_version() {
+    placeholder_package
+    run approve --yes
+    check "exit 0" test $STATUS -eq 0 &&
+    check "approves 1.0.0" called "npm stage approve real-1" &&
+    check "never approves the stub" not_called "stage approve stub-0" &&
+    check "2FA prompt shown" grep -q 'fake npm: 2FA prompt for stage approve' <<< "$OUT"
+}
+
+test_approve_removes_stub_after_release_is_live() {
+    placeholder_package
+    echo '["0.0.0-stage","1.0.0"]' > "$FAKE/npm/view/my-lib"
+    run approve --yes
+    check "exit 0" test $STATUS -eq 0 &&
+    check "stub rejected" called "npm stage reject stub-0"
+}
+
+test_registry_fails_on_unpublished_package() {
+    jq -n '{time: {unpublished: {time: (now - 3600 | todate), versions: ["0.0.0-stage"]}}}' > "$FAKE/registry/my-lib"
+    run registry
+    check "exit 1" test $STATUS -eq 1 &&
+    check "names the block" grep -q 'refuses the name until' <<< "$OUT"
+}
+
+test_registry_passes_for_live_package() {
+    echo '{"versions":{"1.0.0":{}},"time":{"1.0.0":"2026-01-01T00:00:00.000Z"}}' > "$FAKE/registry/my-lib"
+    run registry
+    check "exit 0" test $STATUS -eq 0
 }
 
 test_setup_prompt_without_tty_fails_loudly() {

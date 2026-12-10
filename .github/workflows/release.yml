@@ -60,6 +60,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
 
+      # changesets fails with ERR_PNPM_UNPUBLISHED_PKG and no hint when npm
+      # unpublished a package. This names the fix and when npm allows it.
+      - name: Check that npm still has every package
+        run: scripts/release.sh registry
+
       # version: changesets are pending. publish: a package.json version is not
       # live on npm (this includes a staged version that nobody approved yet).
       # none: nothing to do.

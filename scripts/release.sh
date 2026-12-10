@@ -21,6 +21,11 @@
 #                  versions that were staged in this run or are live on npm.
 #                  Writes pending=true to GITHUB_OUTPUT while a release still
 #                  says "staged, not live".
+#   approve        Maintainer, local. Approves the staged current version of
+#                  every package with 2FA (never a placeholder), then removes
+#                  the placeholder once a real version is live.
+#   registry       CI select job, no credentials. Fails with the fix when npm
+#                  unpublished a package, before changesets fails on it.
 #   followup       CI, after sync reported pending. Starts release-followup.yml,
 #                  which waits FOLLOWUP_WAIT minutes on its environment's wait
 #                  timer (no runner, no billed minutes), runs sync and calls
@@ -38,7 +43,8 @@ set -uo pipefail
 readonly REGISTRY="https://registry.npmjs.org/"
 readonly NPM_MIN="11.15.0"          # first npm with `npm trust` and `npm stage`
 readonly NPM_PINNED="npm@11.21.3"
-readonly BOOTSTRAP_VERSION="0.0.0-bootstrap.0"
+readonly BOOTSTRAP_PREFIX="0.0.0-bootstrap."  # placeholder versions: 0.0.0-bootstrap.N
+readonly UNPUBLISH_BLOCK=86400                # npm blocks an unpublished name for 24 hours
 readonly STAGE_PERMISSION="createStagedPackage"
 readonly PUBLISH_PERMISSION="createPackage"
 readonly FOLLOWUP_WORKFLOW="release-followup.yml" # must match the file name
@@ -214,6 +220,31 @@ npm_versions() {
     if grep -q 'E404' <<< "$out"; then return 3; fi
     echo "$out" >&2
     return 1
+}
+
+# The public registry document, read without npm: for an unpublished package
+# it still has time.unpublished, where `npm view` only answers E404.
+registry_doc() {
+    curl -sS --max-time 20 "${REGISTRY}${1/\//%2f}" 2> /dev/null
+}
+
+# Prints the UTC time until which npm refuses the name, when npm unpublished
+# the whole package less than 24 hours ago. Prints nothing otherwise.
+unpublish_block_until() {
+    registry_doc "$1" | jq -r --argjson block "$UNPUBLISH_BLOCK" '
+        (.time.unpublished.time // empty) | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 + $block
+        | select(. > now) | todate' 2> /dev/null
+}
+
+# true when npm unpublished the whole package (it may be past the 24 hours).
+is_unpublished() {
+    registry_doc "$1" | jq -e '.time.unpublished.time != null and ((.versions // {}) | length) == 0' > /dev/null 2>&1
+}
+
+# Real versions: live versions other than npm's 0.0.0-stage stand-in and our
+# placeholders.
+real_versions() {
+    jq -c --arg b "$BOOTSTRAP_PREFIX" '[.[] | select(. != "0.0.0-stage" and (startswith($b) | not))]' <<< "$1"
 }
 
 is_live() { jq -e --arg v "$2" 'index($v) != null' <<< "$1" > /dev/null; }
@@ -557,33 +588,112 @@ package_state() {
 # makes npm create the package (public placeholder 0.0.0-stage). The stub is
 # rejected right away, so the staging queue holds only real releases.
 bootstrap_package() {
-    local repo="$1" name="$2" tmp id rc
-    note "${name} is not on npm yet. Staging a placeholder makes npm create it. No code is published."
+    local repo="$1" name="$2" tmp version until n
+    until=$(unpublish_block_until "$name")
+    if [[ -n "$until" ]]; then
+        fail "npm unpublished ${name} and refuses the name until ${until} (npm's 24-hour rule). Re-run ./init.sh after that."
+        return 1
+    fi
+    # One past every placeholder npm has seen for this name: a version
+    # number cannot be used twice, also after a reject or an unpublish.
+    n=$({ registry_doc "$name" | jq -r '(.time // {}) | (keys[]?, .unpublished.versions[]?)'
+          "${NPM[@]}" stage list "$name" --json --registry="$REGISTRY" | jq -r '.[]?.version'
+        } 2> /dev/null | sed -n "s/^${BOOTSTRAP_PREFIX//./\\.}\([0-9][0-9]*\)$/\1/p" | sort -n | tail -1)
+    version="${BOOTSTRAP_PREFIX}$(( ${n:--1} + 1 ))"
+    note "${name} is not on npm yet. Staging a placeholder (${version}) makes npm create it. No code is published."
     ask "Create ${name} on npm now?"
-    rc=$?
+    local rc=$?
     if [[ $rc -ne 0 ]]; then
         [[ $rc -eq 1 ]] && fail "Skipped ${name}: CI cannot stage it until it exists on npm"
         return 1
     fi
     tmp=$(mktemp -d)
-    jq -n --arg n "$name" --arg v "$BOOTSTRAP_VERSION" --arg r "git+https://github.com/${repo}.git" \
+    jq -n --arg n "$name" --arg v "$version" --arg r "git+https://github.com/${repo}.git" \
         '{name: $n, version: $v, description: "Reserved. Releases come from GitHub Actions.",
           repository: {type: "git", url: $r}}' > "$tmp/package.json"
     if ! (cd "$tmp" && "${NPM[@]}" stage publish --tag bootstrap --access public --registry="$REGISTRY"); then
         rm -rf "$tmp"
-        fail "Could not create ${name} on npm"
+        until=$(unpublish_block_until "$name")
+        if [[ -n "$until" ]]; then
+            fail "npm refuses ${name} until ${until}: it was unpublished less than 24 hours ago. Re-run ./init.sh after that."
+        else
+            fail "Could not create ${name} on npm"
+        fi
         return 1
     fi
     rm -rf "$tmp"
-    id=$("${NPM[@]}" stage list "$name" --json --registry="$REGISTRY" 2> /dev/null \
-        | jq -r --arg v "$BOOTSTRAP_VERSION" '.[] | select(.version == $v) | .id' | head -1)
-    # No redirection on npm calls that need 2FA: npm opens the browser login
-    # only when stdin and stdout are a terminal, and otherwise fails with EOTP.
-    if [[ -n "$id" ]] && "${NPM[@]}" stage reject "$id" --registry="$REGISTRY"; then
-        ok "npm package ${name} created (placeholder only)"
-    else
-        warn "${name} created. Reject the bootstrap stub later: npm stage list ${name}"
+    # The staged placeholder is what keeps a new package on npm: rejecting it
+    # before a real version is live unpublishes the package and blocks the
+    # name for 24 hours. `approve` and later setup runs remove it.
+    ok "npm package ${name} created (placeholder ${version}, staged, no code)"
+    note "Leave the placeholder staged. It is removed after the first release is live."
+}
+
+# Rejects staged placeholders, but only once a real version is live: before
+# that, rejecting the placeholder unpublishes the package.
+cleanup_bootstrap() {
+    local name="$1" versions ids id
+    versions=$(npm_versions "$name") || return 0
+    if [[ "$(real_versions "$versions")" == "[]" ]]; then
+        note "${name}: placeholder stays staged until the first release is live"
+        return 0
     fi
+    ids=$("${NPM[@]}" stage list "$name" --json --registry="$REGISTRY" 2> /dev/null \
+        | jq -r --arg b "$BOOTSTRAP_PREFIX" '.[]? | select(.version | startswith($b)) | .id')
+    for id in $ids; do
+        ask "Remove the ${name} placeholder from npm's staging area (stage ${id})?" || continue
+        # No redirection: npm asks for 2FA in the browser only on a terminal.
+        if "${NPM[@]}" stage reject "$id" --registry="$REGISTRY"; then
+            ok "${name}: placeholder removed"
+        else
+            warn "${name}: could not remove the placeholder. Later: npm stage reject ${id}"
+        fi
+    done
+}
+
+# Approves exactly the staged version that package.json has on main, so a
+# placeholder is never approved by mistake, then removes the placeholder.
+cmd_approve() {
+    local dir name version ids id failed=0
+    [[ "${1:-}" == "--yes" ]] && ASSUME_YES=true
+    npm_login || return 1
+    while IFS=$'\t' read -r -u 3 dir name version; do
+        [[ -n "$name" ]] || continue
+        ids=$("${NPM[@]}" stage list "$name" --json --registry="$REGISTRY" 2> /dev/null \
+            | jq -r --arg v "$version" '.[]? | select(.version == $v) | .id')
+        if [[ -z "$ids" ]]; then
+            note "${name}@${version}: nothing staged"
+        fi
+        for id in $ids; do
+            if "${NPM[@]}" stage approve "$id" --registry="$REGISTRY"; then
+                ok "${name}@${version} is live"
+            else
+                fail "Could not approve ${name}@${version} (stage ${id})"; failed=$((failed + 1))
+            fi
+        done
+        cleanup_bootstrap "$name"
+    done 3< <(packages)
+    [[ $failed -eq 0 ]]
+}
+
+# CI, before changesets reads the registry: an unpublished package makes
+# `changeset` fail with ERR_PNPM_UNPUBLISHED_PKG and no hint at the fix.
+cmd_registry() {
+    local dir name version until failed=0
+    while IFS=$'\t' read -r -u 3 dir name version; do
+        [[ -n "$name" ]] || continue
+        is_unpublished "$name" || continue
+        until=$(unpublish_block_until "$name")
+        if [[ -n "$until" ]]; then
+            fail "npm unpublished ${name}. npm refuses the name until ${until}; after that, run ./init.sh locally, then re-run this workflow."
+            summary "- npm unpublished \`${name}\` and refuses the name until ${until}. After that, run \`./init.sh\` locally and re-run this workflow."
+        else
+            fail "npm unpublished ${name}. Run ./init.sh locally to create it again, then re-run this workflow."
+            summary "- npm unpublished \`${name}\`. Run \`./init.sh\` locally to create it again, then re-run this workflow."
+        fi
+        failed=$((failed + 1))
+    done 3< <(packages)
+    [[ $failed -eq 0 ]]
 }
 
 # Stage-only trust between the package and this repo's workflow and
@@ -661,6 +771,7 @@ cmd_setup() {
         esac
         ensure_trust "$repo" "$name" || { failed=$((failed + 1)); continue; }
         harden_package "$name"
+        cleanup_bootstrap "$name"
     done 3< <(packages)
 
     [[ $count -gt 0 ]] || warn "No public packages found (every package.json is private)"
@@ -676,10 +787,12 @@ main() {
         preflight) cmd_preflight ;;
         guard) cmd_guard ;;
         sync) cmd_sync ;;
+        approve) cmd_approve "$@" ;;
+        registry) cmd_registry ;;
         followup) cmd_followup ;;
         packages) packages ;;
         workflow) detect_workflow && printf '%s\t%s\n' "$WORKFLOW_FILE" "$WORKFLOW_ENV" ;;
-        *) echo "usage: scripts/release.sh setup [--yes]|preflight|guard|sync|followup|packages|workflow" >&2; exit 2 ;;
+        *) echo "usage: scripts/release.sh setup [--yes]|approve [--yes]|preflight|guard|registry|sync|followup|packages|workflow" >&2; exit 2 ;;
     esac
 }
 
