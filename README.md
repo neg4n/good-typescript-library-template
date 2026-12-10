@@ -20,6 +20,7 @@ And believe me. **It is good.**
 - 🚀 **Reviewed, staged releases** - [Changesets](https://changesets.dev) "Version Packages" PRs, staged on npm through trusted publishing (OIDC) and approved with 2FA. No npm token anywhere
 - 🧊 **Immutable releases** - Once a GitHub release is published, its tag cannot move or be deleted and its files cannot change. GitHub signs an attestation for every release
 - ⚙️ **CI/CD Pipeline** - GitHub Actions for testing and publishing
+- 📊 **Honest language stats** - `.gitattributes` keeps the template's scripts and tool configs out of GitHub's language bar, so it shows your library's code
 - 🔧 **One-Click Setup** - Automated repository configuration with `init.sh` script
     - 🏛️ **Repository rulesets** - Branch protection with linear history and PR reviews
     - 🚷 **Feature cleanup** - Disable wikis, projects, squash/merge commits

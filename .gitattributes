@@ -1,0 +1,6 @@
+# Keep the template's own tooling out of GitHub's language bar, so it shows
+# the library's code. These files still appear normally in diffs and search.
+/init.sh linguist-vendored
+/scripts/** linguist-vendored
+/.husky/** linguist-vendored
+/*.config.ts linguist-vendored
