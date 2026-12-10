@@ -549,13 +549,16 @@ start_first_release() {
         handle_error "Release run" "see ${url}"
         return
     fi
-    corepack pnpm stage approve || print_approve_help
+    # Approves exactly the version on main, never the placeholder, then
+    # removes the placeholder now that a real version is live.
+    scripts/release.sh approve || print_approve_help
 }
 
 print_approve_help() {
-    echo -e " ${BLUE}Approve staged releases with 2FA:${NC}"
-    echo -e "   ${WHITE}pnpm stage list${NC}"
-    echo -e "   ${WHITE}pnpm stage approve${NC}"
+    echo -e " ${BLUE}Approve the staged release with 2FA (this skips the npm placeholder):${NC}"
+    echo -e "   ${WHITE}scripts/release.sh approve${NC}"
+    echo -e " ${GRAY}Never approve or reject 0.0.0-bootstrap.* yourself: rejecting it before a real${NC}"
+    echo -e " ${GRAY}version is live deletes the package, and npm blocks the name for 24 hours.${NC}"
 }
 
 # No secrets are needed: npm uses OIDC and nothing pushes to main. Leftovers

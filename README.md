@@ -81,7 +81,7 @@ This script will:
 - 📝 **Fill in `package.json`**: asks for the npm package name and writes `repository`, `homepage` and `bugs` from this GitHub repository
 - 🧊 **Turn on immutable releases**: a published release's tag and files are locked, and GitHub attests the release. Release notes stay editable
 - 🏷️ **Create the `npm-publish` environment**, limited to `main`
-- 📦 **Create the package on npm** if it does not exist yet. npm trusts a workflow only for an existing package, so `init.sh` stages a throwaway placeholder with your login and rejects it again. No code is published
+- 📦 **Create the package on npm** if it does not exist yet. npm trusts a workflow only for an existing package, so `init.sh` stages a placeholder version (`0.0.0-bootstrap.0`) with your login. No code is published. The placeholder stays staged until the first real version is live, then `init.sh` removes it
 - 🤝 **Configure npm trusted publishing**: `.github/workflows/release.yml` in this repository, environment `npm-publish`, allowed to *stage* only
 - 🔐 **Lock the package down**: publishing requires 2FA, and tokens cannot publish
 - 🚦 **Run the first release**: CI stages your package at `0.0.0` and you approve it with 2FA. This tests the whole pipeline while you are at the terminal, and uses the new trust config before npm expires it (after 2 days)
@@ -99,9 +99,10 @@ Sample output:
  ✓ GitHub environment release-followup: deployments from main only
  ✓ npm: logged in as alice
  my-lib@0.0.0 (.)
-   my-lib is not on npm yet. Staging a placeholder makes npm create it. No code is published.
+   my-lib is not on npm yet. Staging a placeholder (0.0.0-bootstrap.0) makes npm create it. No code is published.
    Create my-lib on npm now? [Y/n]
- ✓ npm package my-lib created (placeholder only)
+ ✓ npm package my-lib created (placeholder 0.0.0-bootstrap.0, staged, no code)
+   Leave the placeholder staged. It is removed after the first release is live.
  ✓ my-lib: trusted publisher created (stage only): .github/workflows/release.yml, environment npm-publish
  ✓ my-lib: publishing requires 2FA, tokens disallowed
  Commit package.json and push it to main? [Y/n]
@@ -146,8 +147,10 @@ None. npm authenticates the release workflow through OIDC, and no CI job pushes 
    ```bash
    pnpm stage list                 # what is waiting
    pnpm stage download <stage-id>  # optional: inspect the exact tarball
-   pnpm stage approve              # pick interactively; one OTP for the batch
+   scripts/release.sh approve      # approves the version on main, with 2FA
    ```
+
+   `scripts/release.sh approve` approves exactly the version in `package.json` on `main`. Use it at least for the first release: until then npm also lists the setup placeholder (`0.0.0-bootstrap.*`), and `pnpm stage approve` would offer it too. Never reject the placeholder yourself before the first release is live: for a package with no live version, npm then unpublishes the whole package and refuses the name for 24 hours. `approve` and `./init.sh` remove it once a real version is live.
 
    Within 30 minutes of your approval, the "staged, not live" note disappears from the GitHub release. After staging, CI starts `release-followup.yml`, which waits 30 minutes, checks npm, and starts itself again until the version is live, at most 12 times (6 hours). The wait comes from the `release-followup` environment's wait timer, which `init.sh` creates: a waiting job uses no runner and no Actions minutes, and each check takes a few seconds. Want it updated sooner, or after the 6 hours? Run `gh workflow run release.yml`.
 
@@ -161,6 +164,7 @@ Known limits:
 - In a workspace, when some planned versions already have tags and others do not, CI stages all of them and prints a warning.
 - A repository that is not public gets no provenance attestations.
 - npm drops a new trusted-publisher config that is not used within 2 days. `init.sh` uses it right away with the first release.
+- If npm unpublishes a package anyway, it refuses the name for 24 hours, and no version number gets around that. `./init.sh` and the release workflow say until when; after that, `./init.sh` creates the package again with the next placeholder number.
 
 ## Renovate
 
