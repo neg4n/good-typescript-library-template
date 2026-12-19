@@ -341,6 +341,32 @@ test_setup_creates_followup_environment() {
     check "follow-up environment configured" called "-X PUT repos/$REPO/environments/release-followup"
 }
 
+test_setup_check_reports_and_changes_nothing() {
+    run setup --check
+    check "exit 1 when something would change" test $STATUS -eq 1 &&
+    check "immutable releases reported" grep -q '~ Immutable releases: off -> on' <<< "$OUT" &&
+    check "environment reported" grep -q '~ GitHub environment npm-publish' <<< "$OUT" &&
+    check "no write to GitHub" not_called "-X P" &&
+    check "no npm call" not_called "npm "
+}
+
+test_setup_check_passes_when_github_is_configured() {
+    echo true > "$FAKE/gh/immutable"
+    printf '1\tmain\tbranch\n' > "$FAKE/gh/branch-policies"
+    run setup --check
+    check "exit 0" test $STATUS -eq 0 &&
+    check "nothing pending" test "$(grep -c '~' <<< "$OUT")" -eq 0 &&
+    check "no write to GitHub" not_called "-X P"
+}
+
+test_setup_github_only_stops_before_npm() {
+    run setup --github-only
+    check "exit 0" test $STATUS -eq 0 &&
+    check "immutable releases on" called "-X PUT repos/$REPO/immutable-releases" &&
+    check "environment configured" called "-X PUT repos/$REPO/environments/npm-publish" &&
+    check "no npm call" not_called "npm "
+}
+
 # --- preflight -----------------------------------------------------------------
 
 test_preflight_passes() {

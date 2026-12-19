@@ -13,6 +13,9 @@
 #                  package: GitHub environment limited to main, npm package
 #                  (bootstrap stub if absent), stage-only trusted publisher,
 #                  2FA required for publishing. Idempotent. init.sh runs it.
+#                  --github-only stops before npm and needs no npm login.
+#                  --check reports what the GitHub side would change and
+#                  changes nothing.
 #   preflight      CI pack job, no credentials. Fails with the fix when npm
 #                  would reject the OIDC exchange.
 #   guard          CI select job. Turns mode "publish" into "none" when every
@@ -56,6 +59,10 @@ readonly STAGED_MARKER="<!-- release.sh: staged, not live -->"
 NPM=(npm)
 NPM_USER=""
 ASSUME_YES=false
+# setup --check reports what the GitHub side of setup would change, and
+# changes nothing.
+CHECK=false
+PENDING=0
 WORKFLOW_FILE=""
 WORKFLOW_ENV=""
 
@@ -65,6 +72,7 @@ is_ci() { [[ "${GITHUB_ACTIONS:-}" == "true" ]]; }
 
 ok()   { echo " ✓ $*"; }
 note() { echo "   $*"; }
+pending() { echo " ~ $*"; PENDING=$((PENDING + 1)); }
 warn() { if is_ci; then echo "::warning::$*"; else echo " ! $*"; fi; }
 fail() { if is_ci; then echo "::error::$*"; else echo " ✗ $*" >&2; fi; }
 
@@ -522,6 +530,8 @@ ensure_immutable_releases() {
     local repo="$1" path="repos/$1/immutable-releases"
     if [[ "$(gh api "$path" --jq .enabled 2> /dev/null)" == true ]]; then
         ok "Immutable releases: already on"
+    elif $CHECK; then
+        pending "Immutable releases: off -> on"
     elif gh api -X PUT "$path" > /dev/null 2>&1; then
         ok "Immutable releases: on (tags and assets locked once published)"
     else
@@ -537,6 +547,15 @@ ensure_environment() {
     local repo="$1" env="$2" settings="${3:-}" path
     [[ -n "$settings" ]] || settings='{}'
     path="repos/${repo}/environments/${env}"
+    if $CHECK; then
+        if [[ "$(gh api "${path}/deployment-branch-policies" \
+                --jq '.branch_policies[] | [.id, .name, .type] | @tsv' 2> /dev/null | cut -f2,3)" == $'main\tbranch' ]]; then
+            ok "GitHub environment ${env}: deployments from main only"
+        else
+            pending "GitHub environment ${env}: created or limited to deployments from main"
+        fi
+        return 0
+    fi
     if ! jq -c '. + {deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}}' <<< "$settings" \
             | gh api -X PUT "$path" --input - > /dev/null; then
         fail "Could not configure GitHub environment ${env}"
@@ -764,15 +783,27 @@ harden_package() {
     fi
 }
 
+# --github-only stops before npm: it needs no npm login, so an agent or a CI
+# job can run it. --check does the same and only reports (exit 1 when
+# something would change).
 cmd_setup() {
-    local repo dir name version url failed=0 count=0
-    [[ "${1:-}" == "--yes" ]] && ASSUME_YES=true
+    local repo dir name version url failed=0 count=0 arg github_only=false
+    for arg in "$@"; do
+        case "$arg" in
+            --yes) ASSUME_YES=true ;;
+            --github-only) github_only=true ;;
+            --check) CHECK=true ;;
+            *) fail "Unknown option: ${arg}"; return 2 ;;
+        esac
+    done
     detect_workflow || return 1
     repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || { fail "Could not read the GitHub repository"; return 1; }
     ensure_immutable_releases "$repo"
     ensure_environment "$repo" "$WORKFLOW_ENV" || return 1
     ensure_environment "$repo" "$FOLLOWUP_ENV" "{\"wait_timer\":${FOLLOWUP_WAIT}}" \
         || warn "No ${FOLLOWUP_ENV} environment (wait timers need a public repo or a paid plan): releases still say \"staged\" until the next push to main or \`gh workflow run release.yml\`"
+    if $CHECK; then [[ $PENDING -eq 0 ]]; return; fi
+    if $github_only; then return 0; fi
     npm_login || return 1
 
     while IFS=$'\t' read -r -u 3 dir name version; do
@@ -815,7 +846,7 @@ main() {
         followup) cmd_followup ;;
         packages) packages ;;
         workflow) detect_workflow && printf '%s\t%s\n' "$WORKFLOW_FILE" "$WORKFLOW_ENV" ;;
-        *) echo "usage: scripts/release.sh setup [--yes]|approve [--yes]|preflight|guard|registry|sync|followup|packages|workflow" >&2; exit 2 ;;
+        *) echo "usage: scripts/release.sh setup [--yes|--github-only|--check]|approve [--yes]|preflight|guard|registry|sync|followup|packages|workflow" >&2; exit 2 ;;
     esac
 }
 

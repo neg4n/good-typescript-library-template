@@ -29,6 +29,7 @@ And believe me. **It is good.**
     - 🔍 **Actions verification** - Ensure GitHub Actions are enabled
     - 🧊 **Immutable releases** - Turned on for the repository
     - 📦 **npm setup** - Package name, repository metadata, npm package creation and the trusted publisher
+    - ♻️ **Safe to re-run** - `./init.sh --check` shows what a run would change, and a run writes only the settings that differ
 
 ## Tech Stack
 
@@ -94,7 +95,7 @@ Sample output:
  ✓ Repository settings configured
  ✓ GitHub Actions may open the Version Packages PR
  npm package name [my-lib]:
- ✓ package.json initialized
+ ✓ package.json initialized (name, description, repository, homepage, bugs)
  ✓ Immutable releases: on (tags and assets locked once published)
  ✓ GitHub environment npm-publish: deployments from main only
  ✓ GitHub environment release-followup: deployments from main only
@@ -115,10 +116,15 @@ Sample output:
 ```
 
 Options:
-- `./init.sh --skip-npm` configures only the GitHub side.
+- `./init.sh --check` changes nothing. It prints one `~` line for every setting a run would change, and exits 1 when there is one. It does not check the npm side, which needs a login.
+- `./init.sh --skip-npm` configures only the GitHub side, including immutable releases and the release environments.
 - `./init.sh --yes` takes the default answer of every prompt. Without a terminal and without `--yes`, a prompt stops the script with a message.
 
 To set up npm again later, for example after you rename the repository or the workflow, run `./init.sh` or only `scripts/release.sh setup`.
+
+#### Running it again
+
+`init.sh` reads each setting first and writes only the ones that differ, so you can run it on a repository that is already in use. A second run changes nothing. It keeps an existing "Main Branch Protection" ruleset as it is, and in `package.json` it keeps the name, the description, and a `homepage` or bug tracker that is not on github.com.
 
 ### 3. Secrets
 
