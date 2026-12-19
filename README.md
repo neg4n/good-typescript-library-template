@@ -30,6 +30,7 @@ And believe me. **It is good.**
     - 🧊 **Immutable releases** - Turned on for the repository
     - 📦 **npm setup** - Package name, repository metadata, npm package creation and the trusted publisher
     - ♻️ **Safe to re-run** - `./init.sh --check` shows what a run would change, and a run writes only the settings that differ
+- 🤖 **Agent skills** - Two [Agent Skills](https://agentskills.io) in `.agents/skills` (linked from `.claude/skills`): one re-runs `init.sh` on an existing repository, one writes the description, topics and keywords people find your library by
 
 ## Tech Stack
 
@@ -125,6 +126,15 @@ To set up npm again later, for example after you rename the repository or the wo
 #### Running it again
 
 `init.sh` reads each setting first and writes only the ones that differ, so you can run it on a repository that is already in use. A second run changes nothing. It keeps an existing "Main Branch Protection" ruleset as it is, and in `package.json` it keeps the name, the description, and a `homepage` or bug tracker that is not on github.com.
+
+#### Agent skills
+
+The template ships two [Agent Skills](https://agentskills.io) for coding agents. They live in `.agents/skills`, and `.claude/skills` is a symlink to that folder so Claude Code finds them too.
+
+| Skill | Ask for it like this | What the agent does |
+| --- | --- | --- |
+| `init-settings` | "Bring this repository's settings up to date with the template" | Runs `./init.sh --check`, checks each pending change against what the repository uses, applies the GitHub side, and leaves the npm login to you |
+| `init-metadata` | "Add topics and a description to this library" | Reads your other libraries for style, measures how many repositories and packages use each candidate topic, and proposes the GitHub description, topics, homepage and the `package.json` keywords |
 
 ### 3. Secrets
 

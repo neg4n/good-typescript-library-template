@@ -134,4 +134,5 @@ coverage
 *.tar.gz
 
 # Claude code
-.claude/
+.claude/*
+!.claude/skills
