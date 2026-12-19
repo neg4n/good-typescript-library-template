@@ -31,6 +31,14 @@ REPO_VISIBILITY=""
 # Release setup
 SKIP_NPM=false
 ASSUME_YES=false
+# --check reports what a run would change and changes nothing.
+CHECK_ONLY=false
+PENDING=0
+
+# What init.sh sets on the repository. A setting that already matches is
+# left alone, so a re-run on a configured repository changes nothing.
+readonly REPO_SETTINGS='{"has_wiki":false,"has_projects":false,"allow_squash_merge":false,"allow_merge_commit":false,"allow_rebase_merge":true,"delete_branch_on_merge":true}'
+readonly RULESET_NAME="Main Branch Protection"
 PKG_PUSHED=false
 PUSHED_SHA=""
 NPM_READY=false
@@ -57,7 +65,8 @@ parse_args() {
         case "$1" in
             --skip-npm) SKIP_NPM=true ;;
             --yes) ASSUME_YES=true ;;
-            *) error "Unknown option: $1 (supported: --skip-npm, --yes)" ;;
+            --check) CHECK_ONLY=true ;;
+            *) error "Unknown option: $1 (supported: --check, --skip-npm, --yes)" ;;
         esac
         shift
     done
@@ -70,6 +79,12 @@ success() {
 
 warning() {
     echo -e " ${YELLOW}!${NC} $1"
+}
+
+# One line per change that --check found and did not make.
+pending() {
+    echo -e " ${YELLOW}~${NC} $1"
+    PENDING=$((PENDING + 1))
 }
 
 error() {
@@ -225,72 +240,45 @@ check_prerequisites() {
     echo " Repository: ${OWNER}/${REPO_NAME}"
 }
 
-# Configure repository settings with parallel execution
+# Prints one "setting: current -> wanted" line per repository setting that
+# differs from REPO_SETTINGS.
+repo_settings_drift() {
+    gh api "repos/${OWNER}/${REPO_NAME}" | jq -r --argjson want "$REPO_SETTINGS" '
+        . as $current | $want | to_entries[]
+        | select($current[.key] != .value)
+        | "\(.key): \($current[.key]) -> \(.value)"'
+}
+
 configure_repository() {
-    # Create temp files for parallel execution
-    local repo_settings_file=$(mktemp)
-    local actions_file=$(mktemp)
-    
-    # Start parallel tasks
-    {
-        gh api -X PATCH repos/${OWNER}/${REPO_NAME} \
-            -f has_wiki=false \
-            -f has_projects=false \
-            -f allow_squash_merge=false \
-            -f allow_merge_commit=false \
-            -f allow_rebase_merge=true \
-            -f delete_branch_on_merge=true \
-            > "$repo_settings_file" 2>&1
-        echo $? > "${repo_settings_file}.exit"
-    } &
-    local repo_pid=$!
-    
-    {
-        gh api repos/${OWNER}/${REPO_NAME}/actions/permissions --jq '.enabled' \
-            > "$actions_file" 2>&1
-        echo $? > "${actions_file}.exit"
-    } &
-    local actions_pid=$!
-    
-    # Show spinner for the longer operation
-    spinner $repo_pid "Configuring repository settings..."
-    wait $repo_pid
-    
-    # Check repository settings result
-    local repo_exit_code=$(cat "${repo_settings_file}.exit" 2>/dev/null || echo "1")
-    if [[ $repo_exit_code -eq 0 ]]; then
-        success "Repository settings configured"
-        echo " Wikis: disabled, Projects: disabled"
-        echo " Merge methods: rebase only (repository level)"
-        echo " Auto-delete branches: enabled"
+    local drift line out
+    if ! drift=$(repo_settings_drift); then
+        handle_error "Repository settings" "could not read them (admin access is required)"
+    elif [[ -z "$drift" ]]; then
+        success "Repository settings already configured"
+    elif $CHECK_ONLY; then
+        while IFS= read -r line; do pending "Repository setting ${line}"; done <<< "$drift"
     else
-        log_error "Repository settings" "$repo_settings_file"
+        out=$(mktemp)
+        if gh api -X PATCH "repos/${OWNER}/${REPO_NAME}" --input - <<< "$REPO_SETTINGS" > /dev/null 2> "$out"; then
+            success "Repository settings configured"
+            while IFS= read -r line; do echo " ${line}"; done <<< "$drift"
+        else
+            log_error "Repository settings" "$out"
+        fi
+        rm -f "$out"
     fi
-    
-    # Wait for actions check and process result
-    wait $actions_pid
-    local actions_status=$(cat "$actions_file" 2>/dev/null || echo "unknown")
-    
-    case $actions_status in
-        "true")
-            success "GitHub Actions enabled"
-            ;;
-        "false")
-            warning "GitHub Actions disabled"
-            ;;
-        *)
-            handle_error "GitHub Actions verification" "Unable to determine status"
-            ;;
+
+    case "$(gh api "repos/${OWNER}/${REPO_NAME}/actions/permissions" --jq '.enabled' 2> /dev/null)" in
+        true) success "GitHub Actions enabled" ;;
+        false) warning "GitHub Actions disabled" ;;
+        *) handle_error "GitHub Actions verification" "Unable to determine status" ;;
     esac
-    
-    # Cleanup temp files
-    rm -f "$repo_settings_file" "${repo_settings_file}.exit" "$actions_file" "${actions_file}.exit"
 }
 
 # Create repository ruleset
 create_ruleset() {
-    # Check if ruleset already exists
-    if gh api repos/${OWNER}/${REPO_NAME}/rulesets --jq '.[].name' 2>/dev/null | grep -q "Main Branch Protection" 2>/dev/null; then
+    # An existing ruleset is kept as it is, including changes made to it by hand.
+    if gh api repos/${OWNER}/${REPO_NAME}/rulesets --jq '.[].name' 2>/dev/null | grep -qxF "$RULESET_NAME"; then
         success "Branch protection ruleset already exists"
         echo " Target branch: main"
         echo " Pull requests: required (1 approval)"
@@ -301,7 +289,11 @@ create_ruleset() {
         echo " Bypass: repository admins allowed"
         return
     fi
-    
+    if $CHECK_ONLY; then
+        pending "Ruleset \"${RULESET_NAME}\": missing -> created (main: PRs with 1 approval, rebase only, linear history, no force pushes; admins bypass)"
+        return
+    fi
+
     # Create temporary JSON file
     local ruleset_file=$(mktemp)
     
@@ -311,7 +303,7 @@ create_ruleset() {
     
     cat > "$ruleset_file" << EOF
 {
-  "name": "Main Branch Protection",
+  "name": "${RULESET_NAME}",
   "target": "branch",
   "enforcement": "active",
   "conditions": {
@@ -385,8 +377,18 @@ EOF
 # GitHub refuses that unless this repository setting is on. The default token
 # stays read-only; release.yml asks for more per job.
 configure_release_pr_permissions() {
-    local out; out=$(mktemp)
-    if gh api -X PUT "repos/${OWNER}/${REPO_NAME}/actions/permissions/workflow" \
+    local path="repos/${OWNER}/${REPO_NAME}/actions/permissions/workflow" current out
+    current=$(gh api "$path" --jq '"\(.default_workflow_permissions) \(.can_approve_pull_request_reviews)"' 2> /dev/null)
+    if [[ "$current" == "read true" ]]; then
+        success "GitHub Actions may open the Version Packages PR (already set)"
+        return
+    fi
+    if $CHECK_ONLY; then
+        pending "Workflow token (default permissions, may approve PRs): ${current:-unknown} -> read true"
+        return
+    fi
+    out=$(mktemp)
+    if gh api -X PUT "$path" \
             -f default_workflow_permissions=read \
             -F can_approve_pull_request_reviews=true > /dev/null 2> "$out"; then
         success "GitHub Actions may open the Version Packages PR"
@@ -402,14 +404,17 @@ configure_release_pr_permissions() {
 
 # Writes the instance-specific fields of package.json from `gh repo view`.
 # npm provenance and trusted publishing need repository.url to match this
-# GitHub repository exactly. Re-runs keep a name chosen earlier.
+# GitHub repository exactly. Re-runs keep a name chosen earlier, a homepage
+# or bug tracker that is not on github.com, and the description.
 configure_package_json() {
     local template_name="good-typescript-library-template"
     local current default name
     current=$(jq -r '.name' package.json)
     if [[ "$current" != "$template_name" ]]; then default="$current"; else default="$REPO_NAME"; fi
 
-    if is_tty && ! $ASSUME_YES; then
+    if $CHECK_ONLY; then
+        name="$default"
+    elif is_tty && ! $ASSUME_YES; then
         read -r -p " npm package name [${default}]: " name
         name="${name:-$default}"
     elif [[ "$current" != "$template_name" ]] || $ASSUME_YES; then
@@ -425,18 +430,30 @@ configure_package_json() {
     jq --arg name "$name" \
        --arg repo "git+https://github.com/${OWNER}/${REPO_NAME}.git" \
        --arg home "https://github.com/${OWNER}/${REPO_NAME}#readme" \
-       --arg bugs "https://github.com/${OWNER}/${REPO_NAME}/issues" '
+       --arg bugs "https://github.com/${OWNER}/${REPO_NAME}/issues" \
+       --argjson first_run "$([[ "$current" == "$template_name" ]] && echo true || echo false)" '
+        def derived: . == null or . == "" or test("^(git\\+)?https://github\\.com/"; "i");
         .name = $name
         | .repository = {type: "git", url: $repo}
-        | .homepage = $home
-        | .bugs = {url: $bugs}
-        | if (.description // "" | test("template"; "i")) then .description = "" else . end
-    ' package.json > "$tmp" && mv "$tmp" package.json
+        | if (.homepage | derived) then .homepage = $home else . end
+        | if (.bugs | if type == "object" then .url else . end | derived) then .bugs = {url: $bugs} else . end
+        | if $first_run then .description = "" else . end
+    ' package.json > "$tmp" || { rm -f "$tmp"; error "Could not read package.json"; }
 
-    if git diff --quiet -- package.json; then
+    # Compare the fields, not the bytes: a file that only differs in its
+    # formatting is left alone.
+    local changed
+    changed=$(jq -rn --slurpfile old package.json --slurpfile new "$tmp" \
+        '[$new[0] | to_entries[] | select($old[0][.key] != .value) | .key] | join(", ")')
+    if [[ -z "$changed" ]]; then
+        rm -f "$tmp"
         success "package.json already initialized"
+    elif $CHECK_ONLY; then
+        rm -f "$tmp"
+        pending "package.json: ${changed} would be rewritten"
     else
-        success "package.json initialized"
+        mv "$tmp" package.json
+        success "package.json initialized (${changed})"
     fi
     echo " Name: ${name}"
     echo " Repository: https://github.com/${OWNER}/${REPO_NAME}"
@@ -448,8 +465,28 @@ configure_package_json() {
 # scripts/release.sh setup is shared verbatim with the monorepo template:
 # GitHub environment, npm login, and per package the bootstrap, the
 # stage-only trusted publisher and 2FA-only publishing.
+# An older scripts/release.sh ignores a flag it does not know and runs the
+# whole setup, npm login included. Never hand it --check or --github-only.
+release_supports() { grep -q -- "$1" scripts/release.sh 2> /dev/null; }
+
 setup_npm_publishing() {
+    if $CHECK_ONLY; then
+        if ! release_supports --check; then
+            pending "scripts/release.sh is missing or older than init.sh: replace it with the template's, then run --check again"
+            return
+        fi
+        local report
+        report=$(scripts/release.sh setup --check 2>&1) || true
+        echo "$report"
+        PENDING=$((PENDING + $(grep -cE '^ (~|✗) ' <<< "$report")))
+        return
+    fi
     if $SKIP_NPM; then
+        if ! release_supports --github-only; then
+            warning "scripts/release.sh is missing or older than init.sh: immutable releases and the release environments are not set up. Replace it with the template's and re-run"
+        elif ! scripts/release.sh setup --github-only; then
+            warning "The GitHub side of releases is not fully set up. Fix the step above and re-run ./init.sh"
+        fi
         warning "npm setup skipped (--skip-npm). Releases fail to stage until you re-run ./init.sh"
         return
     fi
@@ -569,6 +606,7 @@ check_secrets() {
     for secret in NPM_TOKEN ACTIONS_BRANCH_PROTECTION_BYPASS; do
         if grep -q "^${secret}\b" <<< "$secrets_output"; then
             warning "Secret ${secret} is no longer used"
+            $CHECK_ONLY && continue
             if ask "Delete secret ${secret}?" N; then
                 gh secret delete "$secret" > /dev/null && success "Secret ${secret} deleted"
             fi
@@ -595,12 +633,22 @@ main() {
     echo
     setup_npm_publishing
     echo
-    publish_package_metadata
+    $CHECK_ONLY || publish_package_metadata
     create_ruleset
     echo
-    start_first_release
+    $CHECK_ONLY || start_first_release
     echo
     check_secrets
+
+    if $CHECK_ONLY; then
+        echo
+        if [[ $PENDING -eq 0 ]]; then
+            success "Nothing to change. npm publishing is not checked: it needs an npm login."
+            exit 0
+        fi
+        warning "${PENDING} pending change(s), marked with ~. Nothing was changed. Run ./init.sh to apply them."
+        exit 1
+    fi
 
     # Final summary
     echo
