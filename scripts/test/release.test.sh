@@ -359,6 +359,14 @@ test_setup_check_passes_when_github_is_configured() {
     check "no write to GitHub" not_called "-X P"
 }
 
+test_setup_check_does_not_count_the_followup_environment_on_a_private_repo() {
+    echo true > "$FAKE/gh/immutable"
+    echo true > "$FAKE/gh/private"
+    run setup --check
+    check "follow-up environment is a warning" grep -q '! No release-followup environment' <<< "$OUT" &&
+    check "only the publish environment is pending" test "$(grep -c '~' <<< "$OUT")" -eq 1
+}
+
 test_setup_github_only_stops_before_npm() {
     run setup --github-only
     check "exit 0" test $STATUS -eq 0 &&
