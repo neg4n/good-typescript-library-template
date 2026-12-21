@@ -85,6 +85,8 @@ gh)
         # Stands in for the --jq result: true when immutable releases are on.
         "GET "*/immutable-releases) cat "$FAKE/gh/immutable" 2> /dev/null; exit 0 ;;
         "PUT "*/immutable-releases) [[ -f "$FAKE/gh/immutable-refused" ]] && exit 1; echo true > "$FAKE/gh/immutable"; exit 0 ;;
+        # Stands in for the --jq result: true when the repository is private.
+        "GET repos/acme/my-lib") cat "$FAKE/gh/private" 2> /dev/null; exit 0 ;;
         "GET "*/environments/release-followup) cat "$FAKE/gh/followup-timer" 2> /dev/null; exit 0 ;;
         *) cat > /dev/null 2>&1 || true; exit 0 ;;
         esac

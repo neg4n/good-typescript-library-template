@@ -539,6 +539,12 @@ ensure_immutable_releases() {
     fi
 }
 
+# True when the environment exists and admits deployments from main only.
+environment_ready() {
+    [[ "$(gh api "repos/$1/environments/$2/deployment-branch-policies" \
+        --jq '.branch_policies[] | [.id, .name, .type] | @tsv' 2> /dev/null | cut -f2,3)" == $'main\tbranch' ]]
+}
+
 # The trust config names this environment, and the environment admits only
 # main. A workflow edited on another branch can still mint an OIDC token, but
 # npm rejects it because the token has no matching environment claim.
@@ -548,8 +554,7 @@ ensure_environment() {
     [[ -n "$settings" ]] || settings='{}'
     path="repos/${repo}/environments/${env}"
     if $CHECK; then
-        if [[ "$(gh api "${path}/deployment-branch-policies" \
-                --jq '.branch_policies[] | [.id, .name, .type] | @tsv' 2> /dev/null | cut -f2,3)" == $'main\tbranch' ]]; then
+        if environment_ready "$repo" "$env"; then
             ok "GitHub environment ${env}: deployments from main only"
         else
             pending "GitHub environment ${env}: created or limited to deployments from main"
@@ -800,8 +805,15 @@ cmd_setup() {
     repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || { fail "Could not read the GitHub repository"; return 1; }
     ensure_immutable_releases "$repo"
     ensure_environment "$repo" "$WORKFLOW_ENV" || return 1
-    ensure_environment "$repo" "$FOLLOWUP_ENV" "{\"wait_timer\":${FOLLOWUP_WAIT}}" \
-        || warn "No ${FOLLOWUP_ENV} environment (wait timers need a public repo or a paid plan): releases still say \"staged\" until the next push to main or \`gh workflow run release.yml\`"
+    # GitHub Free, Pro and Team allow wait timers only on public repositories,
+    # so on a private one a run usually cannot create this environment.
+    if $CHECK && ! environment_ready "$repo" "$FOLLOWUP_ENV" \
+            && [[ "$(gh api "repos/${repo}" --jq .private 2> /dev/null)" == true ]]; then
+        warn "No ${FOLLOWUP_ENV} environment: GitHub Free, Pro and Team allow wait timers only on public repositories. A run still tries to create it."
+    else
+        ensure_environment "$repo" "$FOLLOWUP_ENV" "{\"wait_timer\":${FOLLOWUP_WAIT}}" \
+            || warn "No ${FOLLOWUP_ENV} environment (GitHub Free, Pro and Team allow wait timers only on public repositories): releases still say \"staged\" until the next push to main or \`gh workflow run release.yml\`"
+    fi
     if $CHECK; then [[ $PENDING -eq 0 ]]; return; fi
     if $github_only; then return 0; fi
     npm_login || return 1

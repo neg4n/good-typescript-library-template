@@ -177,7 +177,7 @@ None. npm authenticates the release workflow through OIDC, and no CI job pushes 
 
 Known limits:
 - A tag and a GitHub release exist from the moment CI stages a version, before anyone approves it. npm sends no approval event that CI could wait for.
-- Wait timers need a public repository or a paid GitHub plan. Without one, `init.sh` warns, and the note stays until the next push to `main` or `gh workflow run release.yml`.
+- On a private repository, the note stays until the next push to `main` or `gh workflow run release.yml`, because GitHub Free, Pro and Team allow wait timers only on public repositories.
 - In a workspace, when some planned versions already have tags and others do not, CI stages all of them and prints a warning.
 - A repository that is not public gets no provenance attestations.
 - npm drops a new trusted-publisher config that is not used within 2 days. `init.sh` uses it right away with the first release.
