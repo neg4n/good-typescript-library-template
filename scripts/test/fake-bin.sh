@@ -7,6 +7,10 @@
 set -uo pipefail
 tool=$(basename "$0")
 printf '%s %s\n' "$tool" "$*" >> "$FAKE/calls"
+# npm calls that got a one-time password through the environment.
+if [[ "$tool" == npm && -n "${NPM_CONFIG_OTP:-}" ]]; then
+    printf '%s %s\n' "$NPM_CONFIG_OTP" "$*" >> "$FAKE/otp"
+fi
 
 # File-safe key for package names and tags (@scope/name@1.0.0).
 key() { printf '%s' "$1" | sed -e 's|/|%2F|g'; }

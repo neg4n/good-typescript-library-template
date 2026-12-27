@@ -33,6 +33,11 @@ SKIP_NPM=false
 ASSUME_YES=false
 # --check reports what a run would change and changes nothing.
 CHECK_ONLY=false
+# A one-time password for the npm setup, from --otp or NPM_CONFIG_OTP. Only
+# scripts/release.sh setup gets it, in its environment: it is never put on a
+# command line, and it has expired by the time the first release is approved.
+OTP="${NPM_CONFIG_OTP:-${npm_config_otp:-}}"
+unset NPM_CONFIG_OTP npm_config_otp
 PENDING=0
 
 # What init.sh sets on the repository. A setting that already matches is
@@ -66,7 +71,9 @@ parse_args() {
             --skip-npm) SKIP_NPM=true ;;
             --yes) ASSUME_YES=true ;;
             --check) CHECK_ONLY=true ;;
-            *) error "Unknown option: $1 (supported: --check, --skip-npm, --yes)" ;;
+            --otp) [[ $# -ge 2 ]] || error "--otp needs the code from your authenticator app"; OTP="$2"; shift ;;
+            --otp=*) OTP="${1#--otp=}" ;;
+            *) error "Unknown option: $1 (supported: --check, --skip-npm, --yes, --otp <code>)" ;;
         esac
         shift
     done
@@ -492,7 +499,7 @@ setup_npm_publishing() {
     fi
     local args=()
     $ASSUME_YES && args+=(--yes)
-    if scripts/release.sh setup "${args[@]+"${args[@]}"}"; then
+    if NPM_CONFIG_OTP="$OTP" scripts/release.sh setup "${args[@]+"${args[@]}"}"; then
         NPM_READY=true
     else
         warning "npm publishing is not fully set up. Fix the step above and re-run ./init.sh"
