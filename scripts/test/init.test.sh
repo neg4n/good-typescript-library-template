@@ -67,7 +67,15 @@ setup_case() {
     export PATH="$FAKE/bin:$BASE_PATH"
     cd "$CASE/repo" || exit 1
     cp "$ROOT/init.sh" init.sh
-    printf '#!/usr/bin/env bash\n# setup [--yes|--github-only|--check]\necho " release.sh $*"\n' > scripts/release.sh
+    # Stands in for scripts/release.sh: prints its arguments and the one-time
+    # password it got. A full setup fails, so init.sh starts no release.
+    cat > scripts/release.sh <<'EOF'
+#!/usr/bin/env bash
+# setup [--yes|--github-only|--check]
+echo " release.sh $* otp=${NPM_CONFIG_OTP:-none}"
+[[ "$*" == setup ]] && exit 1
+exit 0
+EOF
     chmod +x scripts/release.sh
     echo '{"name":"my-lib","version":"1.2.3","description":"Parses things","homepage":"https://my-lib.dev","bugs":{"url":"https://github.com/old-owner/my-lib/issues"}}' > package.json
     git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init
@@ -152,6 +160,20 @@ test_older_release_script_is_never_run_with_new_flags() {
     run --skip-npm &&
     check "run does not run it" test "$(grep -c ' release.sh setup' <<< "$OUT")" -eq 0 &&
     check "run warns" grep -q 'scripts/release.sh is missing or older than init.sh' <<< "$OUT"
+}
+
+test_otp_reaches_the_npm_setup_through_the_environment() {
+    run --otp 123456
+    check "setup got it, and not as an argument" grep -q ' release.sh setup otp=123456' <<< "$OUT" &&
+    run --otp=123456 &&
+    check "the = form works" grep -q ' release.sh setup otp=123456' <<< "$OUT"
+}
+
+test_otp_from_the_environment_reaches_the_npm_setup() {
+    export NPM_CONFIG_OTP=123456
+    run
+    unset NPM_CONFIG_OTP
+    check "setup got it" grep -q ' release.sh setup otp=123456' <<< "$OUT"
 }
 
 # --- run -------------------------------------------------------------------------

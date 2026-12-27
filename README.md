@@ -119,6 +119,7 @@ Sample output:
 Options:
 - `./init.sh --check` changes nothing. It prints one `~` line for every setting a run would change, and exits 1 when there is one. It does not check the npm side, which needs a login.
 - `./init.sh --skip-npm` configures only the GitHub side, including immutable releases and the release environments.
+- `./init.sh --otp 123456` answers npm's 2FA with the code from your authenticator app, so no browser prompt is needed. `scripts/release.sh setup` and `scripts/release.sh approve` take it too. The scripts pass the code to npm in the environment of the commands that need 2FA, never on a command line. To keep it out of your shell history as well, set `NPM_CONFIG_OTP` and leave the option out. A code works for about 30 seconds.
 - `./init.sh --yes` takes the default answer of every prompt. Without a terminal and without `--yes`, a prompt stops the script with a message.
 
 To set up npm again later, for example after you rename the repository or the workflow, run `./init.sh` or only `scripts/release.sh setup`.

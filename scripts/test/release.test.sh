@@ -33,7 +33,7 @@ setup_case() {
     export GITHUB_REPOSITORY="$REPO" GITHUB_SHA="abc123"
     export GITHUB_OUTPUT="$CASE/output" GITHUB_STEP_SUMMARY="$CASE/summary"
     : > "$GITHUB_OUTPUT"; : > "$GITHUB_STEP_SUMMARY"
-    unset MODE STAGED_PACKAGES GITHUB_WORKFLOW_REF GITHUB_ACTIONS FOLLOWUP_ATTEMPT
+    unset MODE STAGED_PACKAGES GITHUB_WORKFLOW_REF GITHUB_ACTIONS FOLLOWUP_ATTEMPT NPM_CONFIG_OTP
     mkdir -p "$CASE/repo/.github/workflows"
     cd "$CASE/repo" || exit 1
     cat > .github/workflows/release.yml <<'EOF'
@@ -550,6 +550,72 @@ test_approve_removes_stub_after_release_is_live() {
     run approve --yes
     check "exit 0" test $STATUS -eq 0 &&
     check "stub rejected" called "npm stage reject stub-0"
+}
+
+otp_given_to() { grep -qF -- "123456 $1" "$FAKE/otp" 2> /dev/null; }
+
+test_approve_passes_otp_through_the_environment() {
+    placeholder_package
+    run approve --yes --otp 123456
+    check "exit 0" test $STATUS -eq 0 &&
+    check "stage approve got it" otp_given_to "stage approve real-1" &&
+    check "not on any command line" not_called "123456" &&
+    check "not printed" test "$(grep -c 123456 <<< "$OUT")" -eq 0
+}
+
+test_approve_accepts_otp_with_equals_sign() {
+    placeholder_package
+    run approve --yes --otp=123456
+    check "exit 0" test $STATUS -eq 0 &&
+    check "stage approve got it" otp_given_to "stage approve real-1"
+}
+
+test_otp_from_the_environment_goes_only_to_2fa_commands() {
+    placeholder_package
+    echo '["0.0.0-stage","1.0.0"]' > "$FAKE/npm/view/my-lib"
+    export NPM_CONFIG_OTP=123456
+    run approve --yes
+    unset NPM_CONFIG_OTP
+    check "exit 0" test $STATUS -eq 0 &&
+    check "stage reject got it" otp_given_to "stage reject stub-0" &&
+    check "whoami did not" test "$(grep -c 'whoami' "$FAKE/otp")" -eq 0 &&
+    check "stage list did not" test "$(grep -c 'stage list' "$FAKE/otp")" -eq 0 &&
+    check "view did not" test "$(grep -c ' view ' "$FAKE/otp")" -eq 0
+}
+
+test_setup_passes_otp_to_trust_and_access() {
+    logged_in
+    echo '["0.0.0"]' > "$FAKE/npm/view/my-lib"
+    echo '{"alice":"read-write"}' > "$FAKE/npm/collaborators/my-lib"
+    printf '1\tmain\tbranch\n' > "$FAKE/gh/branch-policies"
+    run setup --yes --otp 123456
+    check "exit 0" test $STATUS -eq 0 &&
+    check "trust github got it" otp_given_to "trust github my-lib" &&
+    check "access set got it" otp_given_to "access set mfa=publish my-lib" &&
+    check "not on any command line" not_called "123456"
+}
+
+test_without_otp_npm_gets_none() {
+    placeholder_package
+    run approve --yes
+    check "exit 0" test $STATUS -eq 0 &&
+    check "no call carried one" test ! -e "$FAKE/otp"
+}
+
+test_otp_that_is_not_a_code_is_refused_and_not_echoed() {
+    placeholder_package
+    run approve --yes --otp hunter2
+    check "exit 2" test $STATUS -eq 2 &&
+    check "explains" grep -q -- '--otp takes the digits' <<< "$OUT" &&
+    check "value not echoed" test "$(grep -c hunter2 <<< "$OUT")" -eq 0 &&
+    check "npm never ran" not_called "npm "
+}
+
+test_approve_refuses_unknown_options() {
+    placeholder_package
+    run approve --otpp 123456
+    check "exit 2" test $STATUS -eq 2 &&
+    check "npm never ran" not_called "npm "
 }
 
 test_registry_fails_on_unpublished_package() {
